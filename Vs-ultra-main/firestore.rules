@@ -1,0 +1,163 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-:.]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerUser(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedBootstrapOwner() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'avirupbanik94@gmail.com';
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role is string && (data.role == 'USER' || (data.role == 'OWNER' && isVerifiedBootstrapOwner())) &&
+        data.ownerVaultConfigured is bool &&
+        (!('ownerSaltB64' in data) || (data.ownerSaltB64 is string && data.ownerSaltB64.size() <= 128)) &&
+        (!('ownerVerifierHash' in data) || (data.ownerVerifierHash is string && data.ownerVerifierHash.size() <= 128)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWorkspace(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.workspaceSlug is string && data.workspaceSlug.size() >= 1 && data.workspaceSlug.size() <= 80 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.mode in ['DIRECT_CODE_SERVER', 'GITHUB_CODESPACES', 'VSCODE_DEV', 'TUNNEL', 'CUSTOM_URL'] &&
+        data.endpointUrl is string && data.endpointUrl.size() >= 1 && data.endpointUrl.size() <= 500 &&
+        data.localhostPort is int && data.localhostPort >= 0 && data.localhostPort <= 65535 &&
+        data.runtimeKind is string && data.runtimeKind.size() >= 1 && data.runtimeKind.size() <= 60 &&
+        data.environmentScope in ['USER_FACING', 'INTERNAL_AI'] &&
+        data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSpringCheckpoint(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.taskId is string && data.taskId.size() >= 1 && data.taskId.size() <= 128 &&
+        data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128 &&
+        data.workspaceId is string && data.workspaceId.size() >= 1 && data.workspaceId.size() <= 128 &&
+        data.environmentScope in ['USER_FACING', 'INTERNAL_AI'] &&
+        data.taskSummary is string && data.taskSummary.size() >= 1 && data.taskSummary.size() <= 500 &&
+        data.currentStep is string && data.currentStep.size() >= 1 && data.currentStep.size() <= 200 &&
+        data.phase in ['PLANNING', 'EXECUTING', 'VERIFYING', 'PAUSED', 'INTERRUPTED', 'RECOVERING', 'COMPLETED', 'FAILED'] &&
+        (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 1000)) &&
+        data.completedKeysCount is int && data.completedKeysCount >= 0 && data.completedKeysCount <= 100000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBackupManifest(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.packageType in ['ORDINARY_BACKUP', 'OWNER_INTERNAL_ENCRYPTED_BACKUP'] &&
+        (data.packageType != 'OWNER_INTERNAL_ENCRYPTED_BACKUP' || isVerifiedBootstrapOwner()) &&
+        data.sha256Checksum is string && data.sha256Checksum.size() == 64 &&
+        data.includedCount is int && data.includedCount >= 0 && data.includedCount <= 100000 &&
+        data.excludedCount is int && data.excludedCount >= 0 && data.excludedCount <= 100000 &&
+        data.encryptedInternalIncluded is bool &&
+        (!data.encryptedInternalIncluded || isVerifiedBootstrapOwner()) &&
+        data.summaryNote is string && data.summaryNote.size() >= 1 && data.summaryNote.size() <= 500 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwnerUser(userId) && isValidId(userId);
+      allow list: if isOwnerUser(userId);
+
+      allow create: if isOwnerUser(userId) && isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'email', 'displayName', 'role', 'ownerVaultConfigured', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'email', 'displayName', 'role', 'ownerVaultConfigured', 'ownerSaltB64', 'ownerVerifierHash', 'createdAt', 'updatedAt']) &&
+        isValidUserAccount(incoming(), userId);
+
+      allow update: if isOwnerUser(userId) && isValidId(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'role', 'ownerVaultConfigured', 'ownerSaltB64', 'ownerVerifierHash', 'updatedAt']);
+
+      allow delete: if isOwnerUser(userId) && isValidId(userId);
+
+      match /workspaces/{workspaceId} {
+        allow get: if isOwnerUser(userId) && isValidId(workspaceId);
+        allow list: if isOwnerUser(userId);
+
+        allow create: if isOwnerUser(userId) && isValidId(workspaceId) &&
+          incoming().keys().hasAll(['userId', 'workspaceSlug', 'name', 'mode', 'endpointUrl', 'localhostPort', 'runtimeKind', 'environmentScope', 'projectId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'workspaceSlug', 'name', 'mode', 'endpointUrl', 'localhostPort', 'runtimeKind', 'environmentScope', 'projectId', 'createdAt', 'updatedAt']) &&
+          isValidWorkspace(incoming(), userId);
+
+        allow update: if isOwnerUser(userId) && isValidId(workspaceId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidWorkspace(incoming(), userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['workspaceSlug', 'name', 'mode', 'endpointUrl', 'localhostPort', 'runtimeKind', 'environmentScope', 'projectId', 'updatedAt']);
+
+        allow delete: if isOwnerUser(userId) && isValidId(workspaceId);
+      }
+
+      match /springCheckpoints/{checkpointId} {
+        allow get: if isOwnerUser(userId) && isValidId(checkpointId);
+        allow list: if isOwnerUser(userId);
+
+        allow create: if isOwnerUser(userId) && isValidId(checkpointId) &&
+          incoming().keys().hasAll(['userId', 'taskId', 'projectId', 'workspaceId', 'environmentScope', 'taskSummary', 'currentStep', 'phase', 'completedKeysCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'taskId', 'projectId', 'workspaceId', 'environmentScope', 'taskSummary', 'currentStep', 'phase', 'lastError', 'completedKeysCount', 'createdAt', 'updatedAt']) &&
+          isValidSpringCheckpoint(incoming(), userId);
+
+        allow update: if isOwnerUser(userId) && isValidId(checkpointId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidSpringCheckpoint(incoming(), userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['taskId', 'projectId', 'workspaceId', 'environmentScope', 'taskSummary', 'currentStep', 'phase', 'lastError', 'completedKeysCount', 'updatedAt']);
+
+        allow delete: if isOwnerUser(userId) && isValidId(checkpointId);
+      }
+
+      match /backupManifests/{backupId} {
+        allow get: if isOwnerUser(userId) && isValidId(backupId);
+        allow list: if isOwnerUser(userId);
+
+        allow create: if isOwnerUser(userId) && isValidId(backupId) &&
+          incoming().keys().hasAll(['userId', 'packageType', 'sha256Checksum', 'includedCount', 'excludedCount', 'encryptedInternalIncluded', 'summaryNote', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'packageType', 'sha256Checksum', 'includedCount', 'excludedCount', 'encryptedInternalIncluded', 'summaryNote', 'createdAt', 'updatedAt']) &&
+          isValidBackupManifest(incoming(), userId);
+
+        allow update: if isOwnerUser(userId) && isValidId(backupId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidBackupManifest(incoming(), userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['packageType', 'sha256Checksum', 'includedCount', 'excludedCount', 'encryptedInternalIncluded', 'summaryNote', 'updatedAt']);
+
+        allow delete: if isOwnerUser(userId) && isValidId(backupId);
+      }
+    }
+  }
+}

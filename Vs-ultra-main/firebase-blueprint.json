@@ -1,0 +1,95 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account and verified owner security status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document key." },
+        "email": { "type": "string", "description": "Verified account email." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "role": { "type": "string", "enum": ["USER", "OWNER"], "description": "Trusted access role." },
+        "ownerVaultConfigured": { "type": "boolean", "description": "Whether owner security code verifier is enrolled." },
+        "ownerSaltB64": { "type": "string", "description": "PBKDF2 base64 salt (non-secret)." },
+        "ownerVerifierHash": { "type": "string", "description": "SHA-256 verification digest of derived key." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "email", "displayName", "role", "ownerVaultConfigured", "createdAt", "updatedAt"]
+    },
+    "CloudWorkspaceRecord": {
+      "title": "CloudWorkspaceRecord",
+      "description": "User-facing workspace & server profile record synced per authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "workspaceSlug": { "type": "string" },
+        "name": { "type": "string" },
+        "mode": { "type": "string", "enum": ["DIRECT_CODE_SERVER", "GITHUB_CODESPACES", "VSCODE_DEV", "TUNNEL", "CUSTOM_URL"] },
+        "endpointUrl": { "type": "string" },
+        "localhostPort": { "type": "integer" },
+        "runtimeKind": { "type": "string" },
+        "environmentScope": { "type": "string", "enum": ["USER_FACING", "INTERNAL_AI"] },
+        "projectId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "workspaceSlug", "name", "mode", "endpointUrl", "localhostPort", "runtimeKind", "environmentScope", "projectId", "createdAt", "updatedAt"]
+    },
+    "CloudSpringCheckpoint": {
+      "title": "CloudSpringCheckpoint",
+      "description": "Durable Spring Context Recovery Engine task checkpoint.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "environmentScope": { "type": "string", "enum": ["USER_FACING", "INTERNAL_AI"] },
+        "taskSummary": { "type": "string" },
+        "currentStep": { "type": "string" },
+        "phase": { "type": "string", "enum": ["PLANNING", "EXECUTING", "VERIFYING", "PAUSED", "INTERRUPTED", "RECOVERING", "COMPLETED", "FAILED"] },
+        "lastError": { "type": "string" },
+        "completedKeysCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "taskId", "projectId", "workspaceId", "environmentScope", "taskSummary", "currentStep", "phase", "completedKeysCount", "createdAt", "updatedAt"]
+    },
+    "CloudBackupManifest": {
+      "title": "CloudBackupManifest",
+      "description": "Separated ordinary and owner-encrypted backup manifest record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "packageType": { "type": "string", "enum": ["ORDINARY_BACKUP", "OWNER_INTERNAL_ENCRYPTED_BACKUP"] },
+        "sha256Checksum": { "type": "string" },
+        "includedCount": { "type": "integer" },
+        "excludedCount": { "type": "integer" },
+        "encryptedInternalIncluded": { "type": "boolean" },
+        "summaryNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "packageType", "sha256Checksum", "includedCount", "excludedCount", "encryptedInternalIncluded", "summaryNote", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User account and verified Owner role status."
+    },
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/CloudWorkspaceRecord" },
+      "description": "User workspace profiles synced across sessions."
+    },
+    "/users/{userId}/springCheckpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/CloudSpringCheckpoint" },
+      "description": "Spring recovery engine checkpoints for task resumption."
+    },
+    "/users/{userId}/backupManifests/{backupId}": {
+      "schema": { "$ref": "#/entities/CloudBackupManifest" },
+      "description": "Metadata manifests for ordinary and encrypted owner backups."
+    }
+  }
+}

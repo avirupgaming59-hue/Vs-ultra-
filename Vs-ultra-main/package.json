@@ -1,0 +1,18 @@
+{
+  "name": "vs-ultra-firestore-rules-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reproducible Firestore Security Rules test suite for VS Ultra (runs independently of Android SDK and Gradle).",
+  "scripts": {
+    "test:rules": "firebase emulators:exec --only firestore \"node --test firestore.test.js\"",
+    "test:rules:direct": "node --test firestore.test.js",
+    "emulator:start": "firebase emulators:start --only firestore"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.4",
+    "firebase-tools": "^13.29.1"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

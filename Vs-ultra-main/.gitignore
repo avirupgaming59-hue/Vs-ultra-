@@ -1,0 +1,12 @@
+*.iml
+.gradle/
+build/
+app/build/
+local.properties
+.DS_Store
+*-debug.log
+firestore-debug.log
+firebase-debug.log
+.cxx/
+node_modules/
+dist/

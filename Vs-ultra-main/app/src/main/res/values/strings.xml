@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VS Shell</string>
+    <string name="nav_servers">Servers</string>
+    <string name="nav_terminal">Terminal</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_ai_chat">AI Chat</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_workspace">Workspace</string>
+    <string name="action_launch_in_app">Launch In App</string>
+    <string name="action_sign_in_google">Sign in with Google</string>
+    <string name="action_sign_in_compact">Sign in</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="action_account_hub">Accounts &amp; Sign In</string>
+    <string name="cd_google_logo">Google account login</string>
+    <string name="cd_github_logo">GitHub account login</string>
+    <string name="cd_floating_control">VS Ultra Floating Control Menu</string>
+    <string name="cd_workspace_hero">VS Ultra Workspace Hero</string>
+    <string name="backup_owner_prompt_title">Owner Internal Data Protection</string>
+    <string name="backup_owner_prompt_question">Would you like to include your protected Internal VS Code data in this backup?</string>
+    <string name="title_runtime_diagnostics">Workbench Launch Verification</string>
+    <string name="action_retry_verification">Retry</string>
+    <string name="action_open_dev_preview">App Preview Only (Not VS Code)</string>
+    <string name="action_save_workbench_url">Save URL</string>
+    <string name="label_search_workspace">Search files or content</string>
+    <string name="action_rename_file">Rename or Move</string>
+</resources>
