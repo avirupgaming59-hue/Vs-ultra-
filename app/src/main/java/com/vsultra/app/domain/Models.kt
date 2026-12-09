@@ -18,27 +18,27 @@ enum class AppTab(val label: String) {
 }
 
 enum class ConnectionMode(val label: String, val subtitle: String) {
-    BUILTIN_WORKBENCH("Built-in VS Code Workbench", "Self-contained in-app Web IDE with local Explorer, Terminal & Preview"),
-    DIRECT_CODE_SERVER("Remote / Local code-server", "Connect to remote code-server, OpenVSCode Server, or Termux fallback"),
-    GITHUB_CODESPACES("GitHub Codespaces", "Authenticate with GitHub and launch remote Codespace Workbench"),
-    VSCODE_DEV("VS Code Web / Tunnel", "Connect to remote vscode.dev or authenticated VS Code Tunnel"),
-    CUSTOM_URL("Custom Workbench URL", "Open any genuine remote VS Code-compatible endpoint in WebView"),
+    VSCODE_DEV("Official VS Code Web", "Zero-install official https://vscode.dev or VS Code Tunnel"),
+    GITHUB_CODESPACES("GitHub Codespaces", "Sign in to GitHub and launch remote *.github.dev Workbench"),
+    LOCAL_OFFICIAL_VSCODE("Local Official VS Code", "Run real code serve-web / openvscode-server / code-server on 127.0.0.1"),
+    DIRECT_CODE_SERVER("Remote code-server", "Connect to remote code-server, OpenVSCode Server, or Termux"),
+    CUSTOM_URL("Custom VS Code URL", "Open any genuine VS Code-compatible endpoint in WebView"),
 }
 
 enum class LocalhostRuntimeKind(val label: String) {
-    BUILTIN_INAPP_WORKBENCH("Built-in In-App Web IDE (Default)"),
-    REMOTE_SERVER_PRIMARY("Remote code-server / OpenVSCode (Primary)"),
-    EXTERNAL_TERMUX_CODE_SERVER("Termux code-server (Optional)"),
+    REMOTE_CLOUD_IDE("Official VS Code Web / Codespaces"),
+    LOCAL_OFFICIAL_VSCODE_CLI("Local Official VS Code CLI / OpenVSCode (127.0.0.1)"),
+    REMOTE_SERVER_PRIMARY("Remote code-server / OpenVSCode Server"),
+    EXTERNAL_TERMUX_CODE_SERVER("Termux code-server"),
     BUILTIN_DEV_PREVIEW("Localhost Dev Server (No Workbench)"),
-    REMOTE_CLOUD_IDE("Remote Cloud VS Code / Codespaces"),
 }
 
 enum class WorkbenchKind(val label: String) {
-    BUILTIN_INAPP_WORKBENCH("Built-in VS Code Workbench"),
-    REMOTE_CODE_SERVER("Remote VS Code / code-server"),
-    TERMUX_CODE_SERVER("Termux code-server (Optional)"),
-    VSCODE_TUNNEL_WEB("VS Code Tunnel / vscode.dev"),
+    VSCODE_TUNNEL_WEB("Official VS Code Web / Tunnel"),
     GITHUB_CODESPACES("GitHub Codespaces"),
+    LOCAL_OFFICIAL_VSCODE("Local Official VS Code (127.0.0.1)"),
+    REMOTE_CODE_SERVER("Remote VS Code / code-server"),
+    TERMUX_CODE_SERVER("Termux code-server"),
 }
 
 enum class RuntimeLifecycleState(val label: String) {

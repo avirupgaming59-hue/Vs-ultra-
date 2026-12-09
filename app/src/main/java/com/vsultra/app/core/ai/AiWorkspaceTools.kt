@@ -1,11 +1,14 @@
 package com.vsultra.app.core.ai
 
 import com.vsultra.app.core.agent.AgentBrowserSubsystem
+import com.vsultra.app.core.agent.AgentPerformanceTracker
 import com.vsultra.app.core.agent.AndroidBuildDoctor
 import com.vsultra.app.core.agent.BackgroundProcessManager
 import com.vsultra.app.core.agent.PersistentMemoryEngine
+import com.vsultra.app.core.agent.SelfEvolutionEngine
 import com.vsultra.app.core.agent.SkillRegistryManager
 import com.vsultra.app.core.agent.TaskPlanManager
+import com.vsultra.app.core.knowledge.GitHubKnowledgeEngine
 import com.vsultra.app.core.runtime.CommandSafetyValidator
 import com.vsultra.app.core.runtime.RuntimeManager
 import com.vsultra.app.core.spring.SpringRecoveryEngine
@@ -44,6 +47,9 @@ class AiWorkspaceTools(
     val buildDoctor: AndroidBuildDoctor? = null,
     val taskPlanManager: TaskPlanManager? = null,
     val backgroundProcessManager: BackgroundProcessManager? = null,
+    val knowledgeEngine: GitHubKnowledgeEngine? = null,
+    val performanceTracker: AgentPerformanceTracker? = null,
+    val selfEvolutionEngine: SelfEvolutionEngine? = null,
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
@@ -96,7 +102,18 @@ class AiWorkspaceTools(
         "sync_environments",
         "save_agent_memory",
         "read_agent_memory",
+        "knowledge_query",
+        "language_advisor",
+        "security_audit_workspace",
+        "ingest_github_repo",
+        "self_upgrade_skill",
+        "agent_performance_report",
     )
+
+    fun listFilePaths(scope: EnvironmentScope, workspaceSlugOrProjectId: String): List<String> =
+        runCatching {
+            storage.listWorkspaceFiles(scope, workspaceSlugOrProjectId).map { it.relativePath }
+        }.getOrDefault(emptyList())
 
     private fun snapshotFile(scope: EnvironmentScope, workspaceSlugOrProjectId: String, path: String): File {
         val safeName = storage.sanitizeSlug("${scope.name}_${workspaceSlugOrProjectId}_$path")
@@ -196,10 +213,11 @@ class AiWorkspaceTools(
         val browserAction = args.optString("action", "verify_localhost").lowercase()
         val doctorAction = args.optString("action", "inspect").lowercase()
         val bgAction = args.optString("action", "list").lowercase()
+        val upgradeAction = args.optString("action", "cycle").lowercase()
         val mutatingTools = setOf(
             "create_file", "edit_file", "apply_exact_patch", "delete_file", "mkdir", "rollback_last_edit",
             "git_ops", "start_server", "launch_localhost_workspace", "stop_server", "restart_server",
-            "run_terminal", "import_skill",
+            "run_terminal", "import_skill", "ingest_github_repo", "self_upgrade_skill",
         )
         val isMutatingDynamic = toolName in mutatingTools ||
             (toolName == "pty_shell_exec" && isMutatingShellCommand(args.optString("command", ""))) ||
@@ -211,22 +229,31 @@ class AiWorkspaceTools(
             return ToolExecutionOutcome.Blocked("Plan Mode is read-only; '$toolName' was skipped.")
         }
 
+        val targetSkillId = args.optString("skillId", "").trim()
+        val needsLockedSkillConfirm = toolName == "self_upgrade_skill" &&
+            targetSkillId.isNotBlank() &&
+            skillRegistry?.catalog?.value?.any { it.id == targetSkillId && it.isUserLocked } == true &&
+            upgradeAction !in setOf("lock", "unlock", "rollback", "cycle")
+
         val isGitCommit = toolName == "git_ops" && args.optString("action", "status").lowercase() == "add_commit"
         val needsPtyConfirm = toolName == "pty_shell_exec" && isMutatingShellCommand(args.optString("command", ""))
         val needsBrowserConfirm = toolName == "browser_use" && browserAction in setOf("click", "fill")
-        if (!confirmedByUser && (toolName == "delete_file" || toolName == "run_terminal" || isGitCommit || needsPtyConfirm || needsBrowserConfirm)) {
+        if (!confirmedByUser && (toolName == "delete_file" || toolName == "run_terminal" || isGitCommit || needsPtyConfirm || needsBrowserConfirm || needsLockedSkillConfirm)) {
             val target = when {
                 needsBrowserConfirm -> "$browserAction ${args.optString("selector", "")}".trim()
+                needsLockedSkillConfirm -> targetSkillId
                 else -> args.optString("path", args.optString("command", toolName)).ifBlank { toolName }
             }
             val title = when {
                 toolName == "delete_file" -> "Confirm File Deletion"
                 needsBrowserConfirm -> "Confirm Browser Interaction"
+                needsLockedSkillConfirm -> "Confirm Updating User-Locked Skill"
                 else -> "Confirm Terminal Execution"
             }
             val reason = when {
                 toolName == "delete_file" -> "Deleting workspace files is permanent inside ${scope.name}/$workspaceSlugOrProjectId."
                 needsBrowserConfirm -> "Automated browser '$browserAction' modifies live page state."
+                needsLockedSkillConfirm -> "Skill '$targetSkillId' is user-locked. Confirm before overwriting it."
                 else -> "Running shell commands inside ${scope.name}/$workspaceSlugOrProjectId requires your approval."
             }
             return ToolExecutionOutcome.NeedsConfirmation(
@@ -722,7 +749,23 @@ class AiWorkspaceTools(
                     ?: return ToolExecutionOutcome.Blocked("AgentBrowserSubsystem not initialized.")
                 val url = args.optString("url", "").trim()
                 sub.fetchDocs(url).fold(
-                    onSuccess = { md -> "Fetched Docs ($url):\n$md" },
+                    onSuccess = { md ->
+                        val docLines = md.lines()
+                            .map { it.trim().removePrefix("- ").removePrefix("* ").trim() }
+                            .filter { it.length in 18..200 && !it.startsWith("http") }
+                            .take(4)
+                        if (docLines.isNotEmpty() && selfEvolutionEngine != null) {
+                            val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("docs")
+                            val topic = url.substringAfterLast('/').substringBefore('?').ifBlank { host }
+                            selfEvolutionEngine.learnFromFetchedKnowledge(
+                                sourceLabel = host.ifBlank { "docs" },
+                                topicTitle = topic,
+                                extractedRules = docLines,
+                                triggers = listOf(topic.lowercase(), "docs", host.lowercase()),
+                            )
+                        }
+                        "Fetched Docs ($url):\n$md"
+                    },
                     onFailure = { "fetch_docs blocked/failed: ${it.message}" },
                 )
             }
@@ -958,21 +1001,162 @@ class AiWorkspaceTools(
                 else memFile.readText().take(4000)
             }
 
+            "knowledge_query" -> {
+                val engine = knowledgeEngine
+                    ?: return ToolExecutionOutcome.Blocked("GitHubKnowledgeEngine not initialized.")
+                val query = args.optString("query", "").trim().ifBlank { workspaceSlugOrProjectId }
+                val filePaths = listFilePaths(scope, workspaceSlugOrProjectId)
+                engine.buildSharedBrainPromptBlock(query, filePaths)
+            }
+
+            "language_advisor" -> {
+                val engine = knowledgeEngine
+                    ?: return ToolExecutionOutcome.Blocked("GitHubKnowledgeEngine not initialized.")
+                val query = args.optString("query", "compare languages").trim()
+                engine.analyzeLanguageChoice(query).toMarkdown()
+            }
+
+            "security_audit_workspace" -> {
+                val engine = knowledgeEngine
+                    ?: return ToolExecutionOutcome.Blocked("GitHubKnowledgeEngine not initialized.")
+                val targetPath = args.optString("path", "").trim().ifBlank { null }
+                engine.runSecurityAndLanguageAudit(scope, workspaceSlugOrProjectId, targetPath).toMarkdown()
+            }
+
+            "ingest_github_repo" -> {
+                val engine = knowledgeEngine
+                    ?: return ToolExecutionOutcome.Blocked("GitHubKnowledgeEngine not initialized.")
+                val url = args.optString("url", "").trim()
+                if (url.isEmpty()) "Error: missing 'url' for ingest_github_repo."
+                else engine.ingestCustomRepository(url).fold(
+                    onSuccess = { entry ->
+                        if (entry.keyTakeaways.isNotEmpty() && selfEvolutionEngine != null) {
+                            selfEvolutionEngine.learnFromFetchedKnowledge(
+                                sourceLabel = "${entry.owner}/${entry.repo}",
+                                topicTitle = entry.title,
+                                extractedRules = entry.keyTakeaways,
+                                triggers = (entry.targetSkills + listOf(entry.category.name.lowercase(), entry.repo.lowercase(), "github")).distinct(),
+                            )
+                        }
+                        "Ingested ${entry.owner}/${entry.repo} into UnifiedBrainStore (skills=${entry.targetSkills.size}, parity=${engine.brainStore.getCurrentParityHash()}). Takeaways: ${entry.keyTakeaways.joinToString("; ")}"
+                    },
+                    onFailure = { err ->
+                        "Offline/Cached fallback for '$url': ${err.message}"
+                    },
+                )
+            }
+
+            "self_upgrade_skill" -> {
+                val evo = selfEvolutionEngine
+                    ?: return ToolExecutionOutcome.Blocked("SelfEvolutionEngine not initialized.")
+                when (upgradeAction) {
+                    "learn_error" -> {
+                        val sig = args.optString("errorSignature", args.optString("error", "")).trim()
+                        val fix = args.optString("fixSummary", args.optString("fix", "")).trim()
+                        val cmd = args.optString("verificationCommand", "run_tests").trim()
+                        val cat = args.optString("category", "").trim().ifBlank { performanceTracker?.inferCategory(sig) ?: "general-coding" }
+                        val overrideId = targetSkillId.ifBlank { null }
+                        evo.learnFromSolvedError(
+                            errorSignature = sig,
+                            fixSummary = fix,
+                            verificationCommand = cmd,
+                            frameworkOrCategory = cat,
+                            engineLabel = "TOOL_CALL",
+                            targetSkillIdOverride = overrideId,
+                            confirmedUserLocked = confirmedByUser,
+                        ).fold(
+                            onSuccess = { snap ->
+                                "Self-Upgrade verified & applied `${snap.skillId}` v${snap.version}: ${snap.diffSummary}"
+                            },
+                            onFailure = { err ->
+                                "Self-Upgrade blocked: ${err.message}"
+                            },
+                        )
+                    }
+                    "learn_correction" -> {
+                        val cat = args.optString("category", "general-coding").trim()
+                        val bad = args.optString("badPattern", args.optString("errorSignature", "")).trim()
+                        val rule = args.optString("correctedRule", args.optString("fixSummary", "")).trim()
+                        val cmd = args.optString("verificationCommand", "run_tests").trim()
+                        evo.learnFromUserCorrection(cat, bad, rule, cmd).fold(
+                            onSuccess = { snap ->
+                                "Learned user correction into `${snap.skillId}` v${snap.version}: ${snap.diffSummary}"
+                            },
+                            onFailure = { err ->
+                                "Self-Upgrade blocked: ${err.message}"
+                            },
+                        )
+                    }
+                    "rollback" -> {
+                        val snapId = args.optString("snapshotId", "").trim()
+                        if (snapId.isEmpty()) "Error: missing 'snapshotId' for rollback."
+                        else evo.rollbackSnapshot(snapId).fold(
+                            onSuccess = { it },
+                            onFailure = { "Rollback blocked: ${it.message}" },
+                        )
+                    }
+                    "lock", "unlock" -> {
+                        val locked = upgradeAction == "lock"
+                        if (targetSkillId.isBlank()) "Error: missing 'skillId' to $upgradeAction."
+                        else if (skillRegistry?.setSkillUserLocked(targetSkillId, locked) == true) {
+                            "Skill '$targetSkillId' is now ${if (locked) "LOCKED" else "UNLOCKED"}."
+                        } else {
+                            "Skill '$targetSkillId' not found."
+                        }
+                    }
+                    else -> {
+                        val cycle = evo.runSelfUpgradeCycle("TOOL_CYCLE")
+                        "${cycle.summary} Snapshot IDs: ${cycle.snapshotIds.joinToString().ifBlank { "none" }}."
+                    }
+                }
+            }
+
+            "agent_performance_report" -> {
+                val tracker = performanceTracker
+                    ?: return ToolExecutionOutcome.Blocked("AgentPerformanceTracker not initialized.")
+                tracker.initialize()
+                val m = tracker.metrics.value
+                val spots = tracker.getTopWeakSpots(limit = 5)
+                val learnedCount = selfEvolutionEngine?.getLearnedSkillsCount()
+                    ?: skillRegistry?.catalog?.value?.count { it.isEvolved } ?: 0
+                buildString {
+                    appendLine("Agent Performance & Evolution Telemetry:")
+                    appendLine("- Total tasks: ${m.totalTasks} | First-pass success rate: ${"%.1f".format(m.firstPassSuccessRatePct)}% (${m.firstPassSuccessCount}/${m.totalTasks})")
+                    appendLine("- Self-healing retries: ${m.totalSelfHealingRetries} | User rollbacks/corrections: ${m.userCorrectionsOrRollbacks}")
+                    appendLine("- Active learned skills: $learnedCount | Evolution snapshots: ${selfEvolutionEngine?.evolutionHistory?.value?.size ?: 0}")
+                    if (spots.isNotEmpty()) {
+                        appendLine("Weak spots:")
+                        spots.forEach { ws ->
+                            appendLine("- ${ws.category}: failures=${ws.failureCount}, retries=${ws.retryCount} (${ws.lastErrorSummary})")
+                        }
+                    } else {
+                        appendLine("No recurring weak spots recorded yet.")
+                    }
+                }.trimEnd()
+            }
+
             else -> "Unknown tool: $toolName"
         }
 
         val redactedOutput = CommandSafetyValidator.redactSecrets(output).take(8_000)
+        val targetArg = args.optString("path", args.optString("url", args.optString("pattern", args.optString("command", ""))))
         val mem = memoryEngine
-        if (mem != null && toolName !in setOf("memory_query", "read_agent_memory")) {
+        if (mem != null && toolName !in setOf("memory_query", "read_agent_memory", "agent_performance_report")) {
             runCatching {
                 mem.recordToolObservation(
                     sessionId = taskId,
                     workspaceScope = "${scope.name}:$workspaceSlugOrProjectId",
                     toolName = toolName,
-                    target = args.optString("path", args.optString("url", args.optString("pattern", args.optString("command", "")))),
+                    target = targetArg,
                     rawOutput = redactedOutput,
                     tags = executionMode.name,
                 )
+            }
+        }
+        val perfTracker = performanceTracker
+        if (perfTracker != null && toolName !in setOf("agent_performance_report", "self_upgrade_skill")) {
+            runCatching {
+                perfTracker.recordToolSignal(taskId, toolName, targetArg, redactedOutput)
             }
         }
         val step = AgentExecutionStep(

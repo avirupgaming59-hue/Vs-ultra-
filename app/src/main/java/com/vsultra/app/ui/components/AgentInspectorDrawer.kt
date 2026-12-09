@@ -19,6 +19,8 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Upgrade
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -32,6 +34,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.vsultra.app.domain.AgentExecutionStep
 import com.vsultra.app.domain.AgentInspectorState
 import com.vsultra.app.domain.PendingToolConfirmation
+import com.vsultra.app.domain.SkillEvolutionSnapshot
 import com.vsultra.app.domain.SkillMetadata
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,11 +67,15 @@ fun AgentInspectorBottomSheet(
     onStopBackgroundProcess: (String) -> Unit,
     onApproveConfirmation: () -> Unit,
     onDenyConfirmation: () -> Unit,
+    onRunSelfUpgradeCycle: () -> Unit = {},
+    onRollbackEvolution: (String) -> Unit = {},
+    onTriggerKnowledgeSync: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var memoryQuery by remember { mutableStateOf("") }
     var skillUrlInput by remember { mutableStateOf("") }
     var verifyPortInput by remember { mutableStateOf("8080") }
+    var inspectedDiffSnapshot by remember { mutableStateOf<SkillEvolutionSnapshot?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -131,6 +139,110 @@ fun AgentInspectorBottomSheet(
                         Text("Post-Edit Review:", style = MaterialTheme.typography.labelMedium)
                         inspectorState.reviewNotes.takeLast(4).forEach { note ->
                             Text("• $note", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+
+            // 1b. AI Evolution & Performance Panel
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("inspector_evolution_section"),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Upgrade, contentDescription = "AI Evolution", modifier = Modifier.size(18.dp))
+                            Text("AI Evolution & Performance", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Button(
+                            onClick = onRunSelfUpgradeCycle,
+                            modifier = Modifier.testTag("inspector_run_self_upgrade_btn"),
+                        ) {
+                            Text("Run Self-Upgrade Cycle")
+                        }
+                    }
+                    val metrics = inspectorState.performanceMetrics
+                    Text(
+                        "First-Pass Rate: ${"%.1f".format(metrics.firstPassSuccessRatePct)}% (${metrics.firstPassSuccessCount}/${metrics.totalTasks}) • Learned Skills: ${inspectorState.learnedSkillsCount}",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.testTag("evolution_metrics_summary"),
+                    )
+                    Text(
+                        "Self-Healing Retries: ${metrics.totalSelfHealingRetries} • Rollbacks/Corrections: ${metrics.userCorrectionsOrRollbacks}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (inspectorState.lastEvolutionSummary.isNotBlank()) {
+                        Text(
+                            inspectorState.lastEvolutionSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            inspectorState.lastBackgroundSyncNote.ifBlank { "Wi-Fi ETag background refresh enabled" },
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onTriggerKnowledgeSync,
+                            modifier = Modifier.testTag("inspector_sync_knowledge_btn"),
+                        ) {
+                            Text("Sync Cache")
+                        }
+                    }
+                    if (metrics.weakSpots.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        Text("Detected Weak Spots:", style = MaterialTheme.typography.labelMedium)
+                        metrics.weakSpots.take(3).forEach { ws ->
+                            Text(
+                                "• ${ws.category} (fails=${ws.failureCount}, retries=${ws.retryCount}): ${ws.lastErrorSummary}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    if (inspectorState.evolutionHistory.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth().testTag("evolution_history_section"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Evolution History & Rollback:", style = MaterialTheme.typography.labelMedium)
+                            inspectorState.evolutionHistory.take(5).forEach { snap ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        "${snap.skillId} v${snap.version} • ${snap.diffSummary}${if (snap.rolledBack) " [ROLLED BACK]" else ""}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        "${snap.triggerReason} • ${snap.sanityCheckNotes}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { inspectedDiffSnapshot = snap },
+                                            modifier = Modifier.testTag("evolution_inspect_diff_${snap.id}"),
+                                        ) {
+                                            Text("Inspect Diff")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onRollbackEvolution(snap.id) },
+                                            enabled = !snap.rolledBack,
+                                            modifier = Modifier.testTag("evolution_rollback_${snap.id}"),
+                                        ) {
+                                            Text(if (snap.rolledBack) "Rolled Back" else "Rollback")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -249,10 +361,16 @@ fun AgentInspectorBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         availableSkills.forEach { skill ->
+                            val badge = when {
+                                skill.isCoreProtected -> " •"
+                                skill.isUserLocked -> " *"
+                                skill.isEvolved -> " v${skill.version}"
+                                else -> ""
+                            }
                             FilterChip(
                                 selected = skill.id in loadedIds,
                                 onClick = { onLoadSkill(skill.id) },
-                                label = { Text(skill.id, style = MaterialTheme.typography.labelSmall) },
+                                label = { Text("${skill.id}$badge", style = MaterialTheme.typography.labelSmall) },
                             )
                         }
                     }
@@ -363,5 +481,45 @@ fun AgentInspectorBottomSheet(
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    inspectedDiffSnapshot?.let { snap ->
+        AlertDialog(
+            onDismissRequest = { inspectedDiffSnapshot = null },
+            modifier = Modifier.testTag("evolution_diff_dialog"),
+            title = { Text("Skill Diff: ${snap.skillId} v${snap.version}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("${snap.triggerReason} (${snap.appliedByEngine})", style = MaterialTheme.typography.labelMedium)
+                    Text(snap.sanityCheckNotes, style = MaterialTheme.typography.labelSmall)
+                    if (snap.previousMarkdown.isNotBlank()) {
+                        Text("Previous SKILL.md:", style = MaterialTheme.typography.labelMedium)
+                        Text(snap.previousMarkdown.take(1800), style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("Previous SKILL.md: (New evolved skill created)", style = MaterialTheme.typography.labelSmall)
+                    }
+                    HorizontalDivider()
+                    Text("New SKILL.md:", style = MaterialTheme.typography.labelMedium)
+                    Text(snap.newMarkdown.take(2400), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                if (!snap.rolledBack) {
+                    Button(
+                        onClick = {
+                            onRollbackEvolution(snap.id)
+                            inspectedDiffSnapshot = null
+                        },
+                        modifier = Modifier.testTag("evolution_dialog_rollback_btn"),
+                    ) { Text("Rollback") }
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { inspectedDiffSnapshot = null }) { Text("Close") }
+            },
+        )
     }
 }

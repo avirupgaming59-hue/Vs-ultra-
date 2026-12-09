@@ -63,12 +63,14 @@ fun SettingsScreen(
     backups: List<BackupPackageSummary>,
     cloudManifests: List<CloudBackupManifestDoc> = emptyList(),
     firebaseAvailability: FirebaseAvailabilityState = FirebaseAvailabilityState.AVAILABLE,
+    onOpenKnowledgeHub: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val extra = LocalVsExtraColors.current
     val providerConfigs by viewModel.providerConfigs.collectAsStateWithLifecycle()
     val analyzedModels by viewModel.analyzedModels.collectAsStateWithLifecycle()
     val aiDiscoveryStatus by viewModel.aiDiscoveryStatus.collectAsStateWithLifecycle()
+    val brainSyncStatus by viewModel.brainSyncStatus.collectAsStateWithLifecycle()
 
     var showOwnerSetupDialog by remember { mutableStateOf(false) }
     var showBackupChoiceDialog by remember { mutableStateOf(false) }
@@ -310,6 +312,29 @@ fun SettingsScreen(
                     viewModel.pushNotification("success", "Model Selected", "Active AI model set to $modelId")
                 },
             )
+        }
+
+        // 6. Unified GitHub Knowledge Brain & Security Skills
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.title_knowledge_hub), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${stringResource(R.string.badge_online_offline_synced)} • ${brainSyncStatus.totalSeedRepos + brainSyncStatus.customReposCount} repos, ${brainSyncStatus.languageProfilesCount} languages, ${brainSyncStatus.distilledSkillsCount} skills (Hash ${brainSyncStatus.onlineOfflineParityHash.ifBlank { "ready" }})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = extra.success,
+                    )
+                    Button(
+                        onClick = onOpenKnowledgeHub,
+                        modifier = Modifier.testTag("open_knowledge_hub_settings_btn"),
+                    ) {
+                        Text("Open Knowledge & Audit Hub")
+                    }
+                }
+            }
         }
     }
 

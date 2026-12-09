@@ -29,4 +29,7 @@
     <string name="cd_workspace_drawer_handle">Open Workspace Mode Drawer</string>
     <string name="cd_toggle_extra_keys">Toggle Extra Keys Toolbar</string>
     <string name="hint_repo_or_codespace_url">Paste GitHub repo (owner/repo or URL) or Codespace URL</string>
+    <string name="title_knowledge_hub">Synced Knowledge, Languages &amp; Security Skills</string>
+    <string name="badge_online_offline_synced">Online &amp; Offline AI Synced</string>
+    <string name="cd_back_from_knowledge">Back from Knowledge Hub</string>
 </resources>

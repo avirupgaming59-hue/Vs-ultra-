@@ -12,10 +12,12 @@ import androidx.lifecycle.viewModelScope
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.vsultra.app.core.agent.AgentBrowserSubsystem
+import com.vsultra.app.core.agent.AgentPerformanceTracker
 import com.vsultra.app.core.agent.AndroidBuildDoctor
 import com.vsultra.app.core.agent.AutonomousCodingAgent
 import com.vsultra.app.core.agent.BackgroundProcessManager
 import com.vsultra.app.core.agent.PersistentMemoryEngine
+import com.vsultra.app.core.agent.SelfEvolutionEngine
 import com.vsultra.app.core.agent.SkillRegistryManager
 import com.vsultra.app.core.agent.TaskPlanManager
 import com.vsultra.app.core.ai.AiAgentEngine
@@ -33,8 +35,15 @@ import com.vsultra.app.core.backup.SeparatedBackupManager
 import com.vsultra.app.core.firebase.FirestoreSyncRepository
 import com.vsultra.app.core.github.DeviceCodePrompt
 import com.vsultra.app.core.github.GitHubService
+import com.vsultra.app.core.knowledge.GitHubKnowledgeEngine
+import com.vsultra.app.core.knowledge.GitHubRepoCrawler
+import com.vsultra.app.core.knowledge.KnowledgeRefreshScheduler
+import com.vsultra.app.core.knowledge.LanguageAndSecurityAuditor
+import com.vsultra.app.core.knowledge.RepoKnowledgeDistiller
+import com.vsultra.app.core.knowledge.UnifiedBrainStore
 import com.vsultra.app.core.runtime.LocalWorkspaceService
 import com.vsultra.app.core.runtime.LocalWorkspaceServiceState
+import com.vsultra.app.core.runtime.OfficialRuntimeInstallState
 import com.vsultra.app.core.runtime.RuntimeManager
 import com.vsultra.app.core.security.OwnerSecurityManager
 import com.vsultra.app.core.spring.SpringRecoveryEngine
@@ -46,10 +55,12 @@ import com.vsultra.app.domain.AiExecutionMode
 import com.vsultra.app.domain.AnalyzedModelProfile
 import com.vsultra.app.domain.AppSettingsState
 import com.vsultra.app.domain.BackupPackageSummary
+import com.vsultra.app.domain.BrainSyncStatus
 import com.vsultra.app.domain.ChatMessage
 import com.vsultra.app.domain.ChatRole
 import com.vsultra.app.domain.CloudBackupManifestDoc
 import com.vsultra.app.domain.CloudWorkspaceDoc
+import com.vsultra.app.domain.CodeAuditReport
 import com.vsultra.app.domain.CodespaceRecord
 import com.vsultra.app.domain.ConnectionMode
 import com.vsultra.app.core.firebase.checkFirebaseAvailability
@@ -57,6 +68,7 @@ import com.vsultra.app.domain.DiscoveredAiModel
 import com.vsultra.app.domain.EnvironmentScope
 import com.vsultra.app.domain.FirebaseAvailabilityState
 import com.vsultra.app.domain.GitHubRepoRecord
+import com.vsultra.app.domain.LanguageProfile
 import com.vsultra.app.domain.LocalCodeServerSession
 import com.vsultra.app.domain.LocalServerStatus
 import com.vsultra.app.domain.LocalhostRuntimeKind
@@ -64,10 +76,12 @@ import com.vsultra.app.domain.NotificationItem
 import com.vsultra.app.domain.OwnerRoleState
 import com.vsultra.app.domain.PendingToolConfirmation
 import com.vsultra.app.domain.ProviderConfig
+import com.vsultra.app.domain.RepoPatternCard
 import com.vsultra.app.domain.RestoreConflictPolicy
 import com.vsultra.app.domain.RuntimeLifecycleState
 import com.vsultra.app.domain.RuntimePortRole
 import com.vsultra.app.domain.RuntimeRegistryEntry
+import com.vsultra.app.domain.SeedRepoEntry
 import com.vsultra.app.domain.ServerProfile
 import com.vsultra.app.domain.SkillMetadata
 import com.vsultra.app.domain.SpringCheckpoint
@@ -111,11 +125,30 @@ class VsUltraViewModel(
     val backupManager = SeparatedBackupManager(storage, ownerSecurity)
     val gitHubService = GitHubService(appContext)
     val persistentMemory = PersistentMemoryEngine(appContext, storage)
-    val skillRegistry = SkillRegistryManager(storage)
+    val skillRegistry = SkillRegistryManager(storage, appContext)
     val browserSubsystem = AgentBrowserSubsystem()
     val buildDoctor = AndroidBuildDoctor(storage, runtime, browserSubsystem)
     val taskPlanManager = TaskPlanManager()
     val backgroundProcessManager = BackgroundProcessManager(storage)
+    val unifiedBrainStore = UnifiedBrainStore(appContext, storage, skillRegistry, persistentMemory)
+    val gitHubRepoCrawler = GitHubRepoCrawler(gitHubService)
+    val repoKnowledgeDistiller = RepoKnowledgeDistiller(unifiedBrainStore)
+    val languageAndSecurityAuditor = LanguageAndSecurityAuditor(unifiedBrainStore, storage)
+    val githubKnowledgeEngine = GitHubKnowledgeEngine(
+        brainStore = unifiedBrainStore,
+        crawler = gitHubRepoCrawler,
+        distiller = repoKnowledgeDistiller,
+        auditor = languageAndSecurityAuditor,
+        storage = storage,
+    )
+    val agentPerformanceTracker = AgentPerformanceTracker(storage)
+    val selfEvolutionEngine = SelfEvolutionEngine(
+        storage = storage,
+        skillRegistry = skillRegistry,
+        memoryEngine = persistentMemory,
+        performanceTracker = agentPerformanceTracker,
+        brainStore = unifiedBrainStore,
+    )
     val aiTools = AiWorkspaceTools(
         storage = storage,
         runtime = runtime,
@@ -126,6 +159,9 @@ class VsUltraViewModel(
         buildDoctor = buildDoctor,
         taskPlanManager = taskPlanManager,
         backgroundProcessManager = backgroundProcessManager,
+        knowledgeEngine = githubKnowledgeEngine,
+        performanceTracker = agentPerformanceTracker,
+        selfEvolutionEngine = selfEvolutionEngine,
     )
     val autonomousAgent = AutonomousCodingAgent(
         storage = storage,
@@ -137,6 +173,15 @@ class VsUltraViewModel(
         buildDoctor = buildDoctor,
         taskPlanManager = taskPlanManager,
         backgroundProcessManager = backgroundProcessManager,
+        knowledgeEngine = githubKnowledgeEngine,
+        performanceTracker = agentPerformanceTracker,
+        selfEvolutionEngine = selfEvolutionEngine,
+    )
+    val knowledgeRefreshScheduler = KnowledgeRefreshScheduler(
+        context = appContext,
+        knowledgeEngine = githubKnowledgeEngine,
+        autonomousAgent = autonomousAgent,
+        selfEvolutionEngine = selfEvolutionEngine,
     )
     val providerConfigStore = ProviderConfigStore(appContext)
     val modelDiscoveryManager = ModelDiscoveryManager(storage)
@@ -148,7 +193,14 @@ class VsUltraViewModel(
         analyzer = modelCapabilityAnalyzer,
         playbookProvider = codingPlaybookProvider,
     )
-    val aiAgent = AiAgentEngine(aiTools, aiOrchestratorRouter, autonomousAgent)
+    val aiAgent = AiAgentEngine(
+        tools = aiTools,
+        orchestratorRouter = aiOrchestratorRouter,
+        autonomousAgent = autonomousAgent,
+        knowledgeEngine = githubKnowledgeEngine,
+        performanceTracker = agentPerformanceTracker,
+        selfEvolutionEngine = selfEvolutionEngine,
+    )
 
     private val _settings = MutableStateFlow(AppSettingsState())
     val settings: StateFlow<AppSettingsState> = _settings.asStateFlow()
@@ -156,7 +208,7 @@ class VsUltraViewModel(
     private val _profiles = MutableStateFlow(defaultUserProfiles())
     val profiles: StateFlow<List<ServerProfile>> = _profiles.asStateFlow()
 
-    private val _activeProfileId = MutableStateFlow("srv_builtin_workbench")
+    private val _activeProfileId = MutableStateFlow("srv_vscode_dev")
     val activeProfileId: StateFlow<String> = _activeProfileId.asStateFlow()
 
     private val _workspaceFiles = MutableStateFlow<List<WorkspaceFile>>(emptyList())
@@ -238,6 +290,7 @@ class VsUltraViewModel(
 
     val serverStatuses: StateFlow<Map<Int, LocalServerStatus>> = runtime.serverStatuses
     val runtimeRegistryEntries: StateFlow<List<RuntimeRegistryEntry>> = runtime.registry.records
+    val officialInstallState: StateFlow<OfficialRuntimeInstallState> = runtime.officialInstaller.installState
     val localWorkspaceServiceState: StateFlow<LocalWorkspaceServiceState> = LocalWorkspaceService.serviceState
     val ownerState: StateFlow<OwnerRoleState> = ownerSecurity.state
     val activeSpring: StateFlow<SpringCheckpoint?> = spring.activeCheckpoint
@@ -248,6 +301,13 @@ class VsUltraViewModel(
     val lastRoutingDecision: StateFlow<RoutingDecision?> = aiOrchestratorRouter.lastRoutingDecision
     val inspectorState: StateFlow<AgentInspectorState> = autonomousAgent.inspectorState
     val availableSkills: StateFlow<List<SkillMetadata>> = skillRegistry.catalog
+    val seedRepos: StateFlow<List<SeedRepoEntry>> = unifiedBrainStore.repos
+    val languageProfiles: StateFlow<List<LanguageProfile>> = unifiedBrainStore.languages
+    val repoPatterns: StateFlow<List<RepoPatternCard>> = unifiedBrainStore.patterns
+    val brainSyncStatus: StateFlow<BrainSyncStatus> = unifiedBrainStore.syncStatus
+
+    private val _latestAuditReport = MutableStateFlow<CodeAuditReport?>(null)
+    val latestAuditReport: StateFlow<CodeAuditReport?> = _latestAuditReport.asStateFlow()
 
     private var chatJob: Job? = null
     private var deviceFlowJob: Job? = null
@@ -269,7 +329,14 @@ class VsUltraViewModel(
         storage.ensureWorkspaceRegistered(EnvironmentScope.USER_FACING, activeProfile().workspaceSlug)
         refreshFiles()
         loadByokConfig()
-        viewModelScope.launch(Dispatchers.IO) { refreshBackups() }
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshBackups()
+            githubKnowledgeEngine.initialize()
+            agentPerformanceTracker.initialize()
+            selfEvolutionEngine.initialize()
+            autonomousAgent.publishInspectorSnapshot()
+            knowledgeRefreshScheduler.schedulePeriodicWifiIdleSync()
+        }
         initDefaultTerminals()
         _interruptedSpring.value = spring.loadLatestInterruptedCheckpoint()
         syncFirebaseAccountAndWorkspaces()
@@ -280,57 +347,8 @@ class VsUltraViewModel(
 
     private fun defaultUserProfiles(): List<ServerProfile> = listOf(
         ServerProfile(
-            id = "srv_builtin_workbench",
-            name = "VS Code Workbench (Built-in IDE)",
-            url = "http://127.0.0.1:8080",
-            mode = ConnectionMode.BUILTIN_WORKBENCH,
-            workspaceSlug = "ai-workspace",
-            projectId = "proj_user_default",
-            workspaceId = "ws_ai-workspace",
-            localhostPort = 0, // Dynamically allocated when Project Dev Server starts
-            runtimeKind = LocalhostRuntimeKind.BUILTIN_INAPP_WORKBENCH,
-            workbenchKind = WorkbenchKind.BUILTIN_INAPP_WORKBENCH,
-            requiresDevServer = true,
-            autoStartLocalhost = true,
-            isDefault = true,
-            environmentScope = EnvironmentScope.USER_FACING,
-            runtimeState = RuntimeLifecycleState.READY,
-        ),
-        ServerProfile(
-            id = "srv_remote_primary",
-            name = "Remote VS Code / code-server (Optional)",
-            url = "",
-            mode = ConnectionMode.DIRECT_CODE_SERVER,
-            workspaceSlug = "ai-workspace",
-            projectId = "proj_remote_default",
-            workspaceId = "ws_ai-workspace",
-            localhostPort = 0,
-            runtimeKind = LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY,
-            workbenchKind = WorkbenchKind.REMOTE_CODE_SERVER,
-            requiresDevServer = false,
-            autoStartLocalhost = false,
-            environmentScope = EnvironmentScope.USER_FACING,
-            runtimeState = RuntimeLifecycleState.UNREACHABLE,
-        ),
-        ServerProfile(
-            id = "srv_termux_fallback",
-            name = "Termux code-server (Optional)",
-            url = "http://127.0.0.1:8080",
-            mode = ConnectionMode.DIRECT_CODE_SERVER,
-            workspaceSlug = "ai-workspace",
-            projectId = "proj_termux_ide",
-            workspaceId = "ws_ai-workspace",
-            localhostPort = 0, // Dev server dynamically allocated separately from Workbench :8080
-            runtimeKind = LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER,
-            workbenchKind = WorkbenchKind.TERMUX_CODE_SERVER,
-            requiresDevServer = true,
-            autoStartLocalhost = false,
-            environmentScope = EnvironmentScope.USER_FACING,
-            runtimeState = RuntimeLifecycleState.UNREACHABLE,
-        ),
-        ServerProfile(
             id = "srv_vscode_dev",
-            name = "VS Code Web / Tunnel (vscode.dev)",
+            name = "Official VS Code Web (vscode.dev)",
             url = "https://vscode.dev",
             mode = ConnectionMode.VSCODE_DEV,
             workspaceSlug = "remote-web",
@@ -341,8 +359,30 @@ class VsUltraViewModel(
             workbenchKind = WorkbenchKind.VSCODE_TUNNEL_WEB,
             requiresDevServer = false,
             autoStartLocalhost = false,
+            isDefault = true,
             environmentScope = EnvironmentScope.USER_FACING,
-            runtimeState = RuntimeLifecycleState.STARTING,
+            runtimeState = RuntimeLifecycleState.READY,
+        ),
+        ServerProfile(
+            id = "srv_local_official_vscode",
+            name = "Local Official VS Code (code serve-web)",
+            url = "http://127.0.0.1:8080",
+            mode = ConnectionMode.LOCAL_OFFICIAL_VSCODE,
+            workspaceSlug = "ai-workspace",
+            projectId = "proj_user_default",
+            workspaceId = "ws_ai-workspace",
+            localhostPort = 0, // Dynamically allocated when Project Dev Server starts
+            runtimeKind = LocalhostRuntimeKind.LOCAL_OFFICIAL_VSCODE_CLI,
+            workbenchKind = WorkbenchKind.LOCAL_OFFICIAL_VSCODE,
+            requiresDevServer = true,
+            autoStartLocalhost = true,
+            isDefault = false,
+            environmentScope = EnvironmentScope.USER_FACING,
+            runtimeState = if (runtime.officialInstaller.findInstalledBinary() != null) {
+                RuntimeLifecycleState.STARTING
+            } else {
+                RuntimeLifecycleState.RUNTIME_MISSING
+            },
         ),
         ServerProfile(
             id = "srv_codespaces",
@@ -359,6 +399,38 @@ class VsUltraViewModel(
             autoStartLocalhost = false,
             environmentScope = EnvironmentScope.USER_FACING,
             runtimeState = if (gitHubService.getStoredToken().isBlank()) RuntimeLifecycleState.AUTHENTICATION_REQUIRED else RuntimeLifecycleState.UNREACHABLE,
+        ),
+        ServerProfile(
+            id = "srv_termux_fallback",
+            name = "Termux code-server (Local Binary)",
+            url = "http://127.0.0.1:8080",
+            mode = ConnectionMode.DIRECT_CODE_SERVER,
+            workspaceSlug = "ai-workspace",
+            projectId = "proj_termux_ide",
+            workspaceId = "ws_ai-workspace",
+            localhostPort = 0, // Dev server dynamically allocated separately from Workbench :8080
+            runtimeKind = LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER,
+            workbenchKind = WorkbenchKind.TERMUX_CODE_SERVER,
+            requiresDevServer = true,
+            autoStartLocalhost = false,
+            environmentScope = EnvironmentScope.USER_FACING,
+            runtimeState = RuntimeLifecycleState.UNREACHABLE,
+        ),
+        ServerProfile(
+            id = "srv_remote_primary",
+            name = "Remote VS Code / code-server (Custom)",
+            url = "",
+            mode = ConnectionMode.DIRECT_CODE_SERVER,
+            workspaceSlug = "ai-workspace",
+            projectId = "proj_remote_default",
+            workspaceId = "ws_ai-workspace",
+            localhostPort = 0,
+            runtimeKind = LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY,
+            workbenchKind = WorkbenchKind.REMOTE_CODE_SERVER,
+            requiresDevServer = false,
+            autoStartLocalhost = false,
+            environmentScope = EnvironmentScope.USER_FACING,
+            runtimeState = RuntimeLifecycleState.UNREACHABLE,
         ),
     )
 
@@ -447,11 +519,11 @@ class VsUltraViewModel(
                                 localhostPort = doc.localhostPort.toInt(),
                                 runtimeKind = runCatching { LocalhostRuntimeKind.valueOf(doc.runtimeKind) }.getOrDefault(LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY),
                                 workbenchKind = when (runCatching { ConnectionMode.valueOf(doc.mode) }.getOrDefault(ConnectionMode.DIRECT_CODE_SERVER)) {
-                                    ConnectionMode.BUILTIN_WORKBENCH -> WorkbenchKind.BUILTIN_INAPP_WORKBENCH
+                                    ConnectionMode.LOCAL_OFFICIAL_VSCODE -> WorkbenchKind.LOCAL_OFFICIAL_VSCODE
                                     ConnectionMode.GITHUB_CODESPACES -> WorkbenchKind.GITHUB_CODESPACES
                                     ConnectionMode.VSCODE_DEV -> WorkbenchKind.VSCODE_TUNNEL_WEB
                                     else -> when (doc.runtimeKind) {
-                                        LocalhostRuntimeKind.BUILTIN_INAPP_WORKBENCH.name -> WorkbenchKind.BUILTIN_INAPP_WORKBENCH
+                                        LocalhostRuntimeKind.LOCAL_OFFICIAL_VSCODE_CLI.name -> WorkbenchKind.LOCAL_OFFICIAL_VSCODE
                                         LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER.name -> WorkbenchKind.TERMUX_CODE_SERVER
                                         else -> WorkbenchKind.REMOTE_CODE_SERVER
                                     }
@@ -544,34 +616,43 @@ class VsUltraViewModel(
             if (autoStartDevServer) {
                 runtime.startLocalWorkspaceServer(devPort, cleanSlug, meta.projectId, EnvironmentScope.USER_FACING, meta.workspaceId)
             }
-            val wbUrl = if (workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH) {
-                runtime.ensureBuiltinWorkbenchServer(meta.workspaceId, cleanSlug, EnvironmentScope.USER_FACING)
-                    .getOrNull()?.buildLaunchUrl(dir.absolutePath) ?: "http://127.0.0.1:8080"
-            } else {
-                remoteWorkbenchUrl.trim()
+            val wbUrl = when (workbenchKind) {
+                WorkbenchKind.LOCAL_OFFICIAL_VSCODE -> remoteWorkbenchUrl.trim().ifBlank { "http://127.0.0.1:8080" }
+                WorkbenchKind.VSCODE_TUNNEL_WEB -> remoteWorkbenchUrl.trim().ifBlank { "https://vscode.dev" }
+                else -> remoteWorkbenchUrl.trim()
+            }
+            val resolvedMode = when (workbenchKind) {
+                WorkbenchKind.LOCAL_OFFICIAL_VSCODE -> ConnectionMode.LOCAL_OFFICIAL_VSCODE
+                WorkbenchKind.VSCODE_TUNNEL_WEB -> ConnectionMode.VSCODE_DEV
+                WorkbenchKind.GITHUB_CODESPACES -> ConnectionMode.GITHUB_CODESPACES
+                else -> ConnectionMode.DIRECT_CODE_SERVER
+            }
+            val resolvedRuntimeKind = when (workbenchKind) {
+                WorkbenchKind.LOCAL_OFFICIAL_VSCODE -> LocalhostRuntimeKind.LOCAL_OFFICIAL_VSCODE_CLI
+                WorkbenchKind.TERMUX_CODE_SERVER -> LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER
+                WorkbenchKind.VSCODE_TUNNEL_WEB, WorkbenchKind.GITHUB_CODESPACES -> LocalhostRuntimeKind.REMOTE_CLOUD_IDE
+                else -> LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY
             }
             val profile = ServerProfile(
                 id = "srv_${System.currentTimeMillis().toString(36)}",
                 name = name.ifBlank { "Workspace ($cleanSlug)" },
                 url = wbUrl,
-                mode = if (workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH) ConnectionMode.BUILTIN_WORKBENCH else ConnectionMode.DIRECT_CODE_SERVER,
+                mode = resolvedMode,
                 workspaceSlug = cleanSlug,
                 projectId = meta.projectId,
                 workspaceId = meta.workspaceId,
                 localhostPort = devPort,
                 apiPort = apiPort,
-                runtimeKind = when (workbenchKind) {
-                    WorkbenchKind.BUILTIN_INAPP_WORKBENCH -> LocalhostRuntimeKind.BUILTIN_INAPP_WORKBENCH
-                    WorkbenchKind.TERMUX_CODE_SERVER -> LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER
-                    else -> LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY
-                },
+                runtimeKind = resolvedRuntimeKind,
                 workbenchKind = workbenchKind,
                 remoteFolderPath = remoteFolderPath.trim(),
                 requiresDevServer = autoStartDevServer,
                 autoStartLocalhost = autoStartDevServer,
                 environmentScope = EnvironmentScope.USER_FACING,
                 runtimeState = when {
-                    workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH -> RuntimeLifecycleState.READY
+                    workbenchKind == WorkbenchKind.VSCODE_TUNNEL_WEB -> RuntimeLifecycleState.READY
+                    workbenchKind == WorkbenchKind.LOCAL_OFFICIAL_VSCODE && runtime.officialInstaller.findInstalledBinary() == null ->
+                        RuntimeLifecycleState.RUNTIME_MISSING
                     wbUrl.isBlank() && workbenchKind == WorkbenchKind.REMOTE_CODE_SERVER -> RuntimeLifecycleState.RUNTIME_MISSING
                     else -> RuntimeLifecycleState.UNREACHABLE
                 },
@@ -580,6 +661,40 @@ class VsUltraViewModel(
             pushNotification("success", "Workspace Created", "${profile.name} (API :$apiPort, Dev :$devPort)")
         }
     }
+
+    fun installOfficialVsCodeCli(customUrl: String? = null) {
+        viewModelScope.launch {
+            val targetUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: runtime.officialInstaller.recommendedDownloadUrl()
+            pushNotification(
+                "info",
+                "Official VS Code",
+                "Downloading official Microsoft CLI (${runtime.officialInstaller.primaryAbi()})...",
+            )
+            runtime.officialInstaller.installFromTarGzUrl(targetUrl)
+                .onSuccess { bin ->
+                    val current = _profiles.value.firstOrNull { it.id == "srv_local_official_vscode" }
+                    if (current != null) {
+                        updateProfileInState(
+                            current.copy(
+                                runtimeState = RuntimeLifecycleState.STARTING,
+                                lastError = null,
+                            ),
+                        )
+                    }
+                    pushNotification(
+                        "success",
+                        "Official VS Code Installed",
+                        "${bin.name} ready (${bin.length() / 1024} KB). Tap Launch In App.",
+                    )
+                }
+                .onFailure { err ->
+                    pushNotification("error", "Official VS Code Install Failed", err.message ?: "Download failed")
+                }
+        }
+    }
+
+    fun isGitHubAuthenticated(): Boolean = gitHubService.getStoredToken().isNotBlank()
 
     fun updateProfileWorkbenchEndpoint(profileId: String, newWorkbenchUrl: String, remoteFolder: String) {
         val list = _profiles.value.toMutableList()
@@ -1158,9 +1273,95 @@ class VsUltraViewModel(
         }
     }
 
+    // --- UNIFIED GITHUB KNOWLEDGE BRAIN & SECURITY AUDITOR ---
+    fun syncGitHubKnowledgeRepositories(maxRepos: Int = 67) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = githubKnowledgeEngine.syncSeedRepositories(maxRepos = maxRepos)
+            pushNotification(
+                "success",
+                "Shared Brain Synced",
+                "Live: ${outcome.syncedLive} | 304 Cache: ${outcome.cachedNotModified} | Distilled Fallback: ${outcome.fallbackCount} (Parity ${outcome.parityHash})",
+            )
+        }
+    }
+
+    fun ingestCustomGitHubRepo(url: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            githubKnowledgeEngine.ingestCustomRepository(url).fold(
+                onSuccess = { entry ->
+                    pushNotification("success", "Repo Ingested", "${entry.owner}/${entry.repo} distilled & synced to Online + Offline AI.")
+                },
+                onFailure = { err ->
+                    pushNotification("warning", "Repo Cached Offline", err.message ?: "Saved fallback entry")
+                },
+            )
+        }
+    }
+
+    fun runWorkspaceSecurityAudit(scope: EnvironmentScope = EnvironmentScope.USER_FACING) {
+        val slug = if (scope == EnvironmentScope.INTERNAL_AI) "ai_internal_default" else activeProfile().workspaceSlug
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = githubKnowledgeEngine.runSecurityAndLanguageAudit(scope, slug)
+            _latestAuditReport.value = report
+            pushNotification(
+                if (report.findings.isEmpty()) "success" else "warning",
+                "Multi-Phase Audit Complete",
+                "Scanned ${report.filesScanned} file(s): ${report.findings.size} finding(s) [Parity ${report.parityHash}]",
+            )
+        }
+    }
+
     fun queryAgentMemory(query: String) {
         viewModelScope.launch(Dispatchers.IO) {
             autonomousAgent.queryMemory(query)
+        }
+    }
+
+    fun runSelfUpgradeCycle() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = autonomousAgent.runSelfUpgradeCycle("UI_INSPECTOR")
+            pushNotification(
+                if (res.generatedOrUpdatedCount > 0) "success" else "info",
+                "Self-Upgrade Cycle",
+                res.summary,
+            )
+        }
+    }
+
+    fun rollbackSkillEvolution(snapshotId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            autonomousAgent.rollbackEvolutionSnapshot(snapshotId).fold(
+                onSuccess = { msg -> pushNotification("success", "Evolution Rollback", msg) },
+                onFailure = { err -> pushNotification("error", "Rollback Blocked", err.message ?: "Failed") },
+            )
+        }
+    }
+
+    fun toggleSkillLock(skillId: String, locked: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (skillRegistry.setSkillUserLocked(skillId, locked)) {
+                autonomousAgent.publishInspectorSnapshot()
+                pushNotification(
+                    "info",
+                    if (locked) "Skill Locked" else "Skill Unlocked",
+                    "Self-upgrade ${if (locked) "requires confirmation for" else "may update"} $skillId.",
+                )
+            }
+        }
+    }
+
+    fun triggerBackgroundKnowledgeSync(requireWifi: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = knowledgeRefreshScheduler.runScheduledRefreshIfEligible(requireWifi = requireWifi, maxRepos = 15)
+            if (res != null) {
+                pushNotification(
+                    "success",
+                    "Background Brain Synced",
+                    "Live: ${res.syncedLive}, ETag 304: ${res.cachedNotModified}, Offline: ${res.fallbackCount}",
+                )
+            } else {
+                pushNotification("info", "Wi-Fi Knowledge Sync", "Waiting for unmetered Wi-Fi + idle.")
+            }
         }
     }
 
@@ -1303,44 +1504,21 @@ class VsUltraViewModel(
         viewModelScope.launch {
             val profile = activeProfile()
             val slug = profile.workspaceSlug
-            val initialSession = runtime.startLocalCodeServerWorkspace(
+            val session = runtime.startLocalCodeServerWorkspace(
                 scope = EnvironmentScope.USER_FACING,
                 workspaceSlug = slug,
                 preferredPort = preferredPort,
                 wakeLockEnabled = _settings.value.cpuWakeLockEnabled,
                 mode = mode,
             )
-            val session = if (initialSession.httpReady) {
-                initialSession
-            } else {
-                val meta = storage.ensureWorkspaceRegistered(EnvironmentScope.USER_FACING, slug)
-                val wb = runtime.ensureBuiltinWorkbenchServer(
-                    workspaceId = meta.workspaceId,
-                    workspaceSlug = slug,
-                    scope = EnvironmentScope.USER_FACING,
-                    preferredPort = preferredPort,
-                ).getOrNull()
-                if (wb != null) {
-                    initialSession.copy(
-                        port = wb.port,
-                        workbenchUrl = wb.buildLaunchUrl(initialSession.workspaceDir),
-                        httpReady = true,
-                        startupDiagnostics = "Built-in In-App Web Workbench running on 127.0.0.1:${wb.port}",
-                    )
-                } else {
-                    initialSession
-                }
-            }
             _localCodeServerSession.value = session
             pushNotification(
-                if (session.httpReady) "success" else "info",
+                if (session.httpReady) "success" else "warning",
                 "${mode.label} :${session.port}",
-                if (session.isCodeServerBinaryRunning) {
-                    "code-server listening at ${session.workbenchUrl}"
-                } else if (session.httpReady) {
-                    "Built-in Web Workbench active on http://127.0.0.1:${session.port}"
+                if (session.httpReady) {
+                    "Official VS Code listening at ${session.workbenchUrl}"
                 } else {
-                    "Port ${session.port} reserved (${session.hostFwdSpec})"
+                    session.startupDiagnostics.ifBlank { "Port ${session.port} reserved (${session.hostFwdSpec})" }.take(140)
                 },
             )
             onReady(session)

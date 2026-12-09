@@ -72,6 +72,7 @@ fun AiChatScreen(
     agentSteps: List<AgentExecutionStep>,
     pendingConfirmation: PendingToolConfirmation?,
     interruptedSpring: SpringCheckpoint?,
+    onOpenKnowledgeHub: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val extra = LocalVsExtraColors.current
@@ -89,12 +90,13 @@ fun AiChatScreen(
     val availableSkills by viewModel.availableSkills.collectAsStateWithLifecycle()
 
     val quickPrompts = listOf(
+        "Security audit",
+        "Why was Rust created vs Go",
+        "FastAPI React full-stack pattern",
         "Create a localhost workspace",
         "Active workspace",
         "Index symbols",
         "Diagnose runtime errors",
-        "Inspect active ports",
-        "Create file ai_sync_check.ts",
     )
 
     Column(
@@ -122,6 +124,12 @@ fun AiChatScreen(
                     Text(if (totalCount > 0) "Inspector ($doneCount/$totalCount)" else "Inspector")
                 },
                 modifier = Modifier.testTag("ai_open_inspector_button"),
+            )
+            AssistChip(
+                onClick = onOpenKnowledgeHub,
+                leadingIcon = { Icon(Icons.Rounded.Book, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                label = { Text("Brain (67)") },
+                modifier = Modifier.testTag("open_knowledge_hub_chip"),
             )
             AssistChip(
                 onClick = { showKbDialog = true },
@@ -466,6 +474,9 @@ fun AiChatScreen(
             onStopBackgroundProcess = { pid -> viewModel.stopBackgroundProcess(pid) },
             onApproveConfirmation = { viewModel.confirmPendingTool() },
             onDenyConfirmation = { viewModel.denyPendingTool() },
+            onRunSelfUpgradeCycle = { viewModel.runSelfUpgradeCycle() },
+            onRollbackEvolution = { snapshotId -> viewModel.rollbackSkillEvolution(snapshotId) },
+            onTriggerKnowledgeSync = { viewModel.triggerBackgroundKnowledgeSync(requireWifi = false) },
         )
     }
 }

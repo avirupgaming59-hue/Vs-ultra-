@@ -54,7 +54,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material3.LinearProgressIndicator
 import com.vsultra.app.R
+import com.vsultra.app.core.runtime.OfficialRuntimeInstallState
 import com.vsultra.app.domain.RuntimeLifecycleState
 import com.vsultra.app.domain.ServerProfile
 import com.vsultra.app.domain.WorkbenchKind
@@ -66,6 +69,8 @@ import com.vsultra.app.ui.theme.LocalVsExtraColors
 fun RuntimeDiagnosticsDialog(
     verification: WorkbenchLaunchVerification,
     devPreviewUrl: String?,
+    officialInstallState: OfficialRuntimeInstallState? = null,
+    onInstallOfficialVsCode: (String?) -> Unit = {},
     onDismiss: () -> Unit,
     onRetry: (ServerProfile) -> Unit,
     onSaveRemoteEndpoint: (profileId: String, url: String, remoteFolder: String) -> Unit,
@@ -183,6 +188,62 @@ fun RuntimeDiagnosticsDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+                }
+
+                if (verification.profile.workbenchKind == WorkbenchKind.LOCAL_OFFICIAL_VSCODE ||
+                    (verification.state == RuntimeLifecycleState.RUNTIME_MISSING &&
+                        verification.profile.workbenchKind != WorkbenchKind.GITHUB_CODESPACES)
+                ) {
+                    HorizontalDivider()
+                    Text(
+                        "Official Microsoft VS Code CLI (`code serve-web`)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    when (val st = officialInstallState) {
+                        is OfficialRuntimeInstallState.Downloading -> {
+                            Text(
+                                "Downloading official binary... ${st.progressPct}% (${st.downloadedBytes / 1024} KB)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            LinearProgressIndicator(
+                                progress = { (st.progressPct.coerceIn(0, 100)) / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        is OfficialRuntimeInstallState.Extracting -> {
+                            Text(st.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        is OfficialRuntimeInstallState.Installed -> {
+                            Text(
+                                "Installed `${st.binaryKind}` (${st.sizeBytes / 1024} KB). Tap Retry to start `serve-web`.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.success,
+                            )
+                        }
+                        is OfficialRuntimeInstallState.Failed -> {
+                            Text(st.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        else -> Unit
+                    }
+                    Button(
+                        onClick = { onInstallOfficialVsCode(null) },
+                        enabled = officialInstallState !is OfficialRuntimeInstallState.Downloading &&
+                            officialInstallState !is OfficialRuntimeInstallState.Extracting,
+                        modifier = Modifier.fillMaxWidth().testTag("diag_install_official_vscode_button"),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (officialInstallState is OfficialRuntimeInstallState.Installed) {
+                                "Reinstall Official VS Code CLI"
+                            } else {
+                                "Install Official VS Code CLI"
+                            },
+                        )
                     }
                 }
 

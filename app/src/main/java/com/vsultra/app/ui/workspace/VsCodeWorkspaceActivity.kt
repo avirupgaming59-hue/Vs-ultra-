@@ -72,13 +72,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vsultra.app.core.github.GitHubService
 import com.vsultra.app.core.runtime.LocalWorkspaceService
 import com.vsultra.app.core.runtime.RuntimeManager
+import com.vsultra.app.core.runtime.WorkbenchVerifier
 import com.vsultra.app.core.storage.InternalStorageManager
 import com.vsultra.app.core.webview.VsCodeDomainPolicy
 import com.vsultra.app.core.webview.VsUltraWebBridge
-import com.vsultra.app.core.webview.WebViewOriginPolicy
 import com.vsultra.app.domain.CodespaceRecord
 import com.vsultra.app.domain.EnvironmentScope
 import com.vsultra.app.domain.LocalCodeServerSession
+import com.vsultra.app.domain.WorkbenchKind
 import com.vsultra.app.domain.WorkspaceHubMode
 import com.vsultra.app.ui.screens.detachAndDestroyWebView
 import com.vsultra.app.ui.screens.evaluateRenderProcessGone
@@ -275,6 +276,7 @@ fun VsCodeWorkspaceHubScreen(
     var codespaces by remember { mutableStateOf<List<CodespaceRecord>>(emptyList()) }
     var isCodespaceBusy by remember { mutableStateOf(false) }
     var codespaceStatusNote by remember { mutableStateOf<String?>(null) }
+    var isGitHubSignedIn by remember { mutableStateOf(gitHubService.getStoredToken().isNotBlank()) }
     var aiLocalhostSession by remember { mutableStateOf<LocalCodeServerSession?>(null) }
     var fallbackPreviewUrl by rememberSaveable { mutableStateOf(initialFallbackPreviewUrl) }
     val terminalLines = remember {
@@ -285,6 +287,7 @@ fun VsCodeWorkspaceHubScreen(
 
     LaunchedEffect(Unit) {
         if (gitHubService.getStoredToken().isNotBlank()) {
+            isGitHubSignedIn = true
             gitHubService.listCodespaces().onSuccess { codespaces = it }
         }
     }
@@ -298,12 +301,18 @@ fun VsCodeWorkspaceHubScreen(
             return@LaunchedEffect
         }
         isAwaitingLocalServer = true
-        var httpOk = runtime.probeHttpListening(currentTarget)
+        suspend fun checkLocalReady(): Boolean =
+            if (activeMode == WorkspaceHubMode.PORT_PREVIEW) {
+                runtime.probeHttpListening(currentTarget)
+            } else {
+                WorkbenchVerifier.verifyEndpoint(currentTarget, WorkbenchKind.LOCAL_OFFICIAL_VSCODE).verified
+            }
+        var httpOk = checkLocalReady()
         if (!httpOk) {
             // Brief readiness window in case local runtime / QEMU hostfwd is completing startup
             repeat(5) {
                 delay(250)
-                if (runtime.probeHttpListening(currentTarget)) {
+                if (checkLocalReady()) {
                     httpOk = true
                     return@repeat
                 }
@@ -674,6 +683,7 @@ fun VsCodeWorkspaceHubScreen(
                 codespaces = codespaces,
                 isCodespaceBusy = isCodespaceBusy,
                 codespaceStatusNote = codespaceStatusNote,
+                isGitHubSignedIn = isGitHubSignedIn,
                 aiLocalhostSession = aiLocalhostSession,
                 terminalLines = terminalLines,
                 activeLocalPorts = serverStatuses.keys.sorted(),
@@ -693,29 +703,56 @@ fun VsCodeWorkspaceHubScreen(
                         LocalWorkspaceService.setWakeLockEnabled(context, enabled)
                     }
                 },
+                onConnectGitHubPat = { pat ->
+                    scope.launch {
+                        isCodespaceBusy = true
+                        gitHubService.verifyAndFetchUser(pat)
+                            .onSuccess { user ->
+                                isGitHubSignedIn = true
+                                codespaceStatusNote = "Signed in as @$user. Loading Codespaces..."
+                                gitHubService.listCodespaces()
+                                    .onSuccess { codespaces = it; codespaceStatusNote = "Loaded ${it.size} Codespace(s) for @$user." }
+                                    .onFailure { codespaceStatusNote = it.message }
+                            }
+                            .onFailure { err ->
+                                codespaceStatusNote = err.message ?: "GitHub PAT verification failed"
+                            }
+                        isCodespaceBusy = false
+                    }
+                },
                 onFetchCodespacesForInput = { rawInput ->
                     scope.launch {
                         isCodespaceBusy = true
                         codespaceStatusNote = null
                         val trimmed = rawInput.trim()
                         if (trimmed.isEmpty()) {
-                            gitHubService.listCodespaces()
-                                .onSuccess {
-                                    codespaces = it
-                                    codespaceStatusNote = "Loaded ${it.size} Codespace(s)."
-                                }
-                                .onFailure { codespaceStatusNote = it.message ?: "Failed to list Codespaces" }
+                            if (gitHubService.getStoredToken().isBlank()) {
+                                isGitHubSignedIn = false
+                                codespaceStatusNote = "GitHub Sign-In required: enter PAT below to list Codespaces."
+                            } else {
+                                gitHubService.listCodespaces()
+                                    .onSuccess {
+                                        codespaces = it
+                                        codespaceStatusNote = "Loaded ${it.size} Codespace(s)."
+                                    }
+                                    .onFailure { codespaceStatusNote = it.message ?: "Failed to list Codespaces" }
+                            }
                         } else {
                             when (val parsed = gitHubService.parseRepoOrCodespaceUrl(trimmed)) {
                                 null -> codespaceStatusNote = "Enter owner/repo, https://github.com/<owner>/<repo>, or *.github.dev URL."
                                 else -> when (parsed.kind) {
                                     GitHubService.ParsedInputKind.REPOSITORY -> {
-                                        gitHubService.listRepoCodespaces(parsed.owner, parsed.repo)
-                                            .onSuccess {
-                                                codespaces = it
-                                                codespaceStatusNote = "Repo ${parsed.owner}/${parsed.repo}: ${it.size} Codespace(s)."
-                                            }
-                                            .onFailure { codespaceStatusNote = it.message ?: "Repo lookup failed" }
+                                        if (gitHubService.getStoredToken().isBlank()) {
+                                            isGitHubSignedIn = false
+                                            codespaceStatusNote = "Sign in to GitHub below to fetch Codespaces for ${parsed.owner}/${parsed.repo}."
+                                        } else {
+                                            gitHubService.listRepoCodespaces(parsed.owner, parsed.repo)
+                                                .onSuccess {
+                                                    codespaces = it
+                                                    codespaceStatusNote = "Repo ${parsed.owner}/${parsed.repo}: ${it.size} Codespace(s)."
+                                                }
+                                                .onFailure { codespaceStatusNote = it.message ?: "Repo lookup failed" }
+                                        }
                                     }
                                     GitHubService.ParsedInputKind.CODESPACE_DIRECT_URL -> {
                                         setMode(WorkspaceHubMode.GITHUB_CODESPACES)
@@ -725,15 +762,20 @@ fun VsCodeWorkspaceHubScreen(
                                         drawerOpen = false
                                     }
                                     GitHubService.ParsedInputKind.CODESPACE_NAME -> {
-                                        gitHubService.launchCodespaceAndWaitReady(parsed.codespaceName)
-                                            .onSuccess { cs ->
-                                                setMode(WorkspaceHubMode.GITHUB_CODESPACES)
-                                                targetUrl = cs.webUrl
-                                                approvedLoadUrl = cs.webUrl
-                                                connectionError = null
-                                                drawerOpen = false
-                                            }
-                                            .onFailure { codespaceStatusNote = it.message ?: "Unable to start Codespace" }
+                                        if (gitHubService.getStoredToken().isBlank()) {
+                                            isGitHubSignedIn = false
+                                            codespaceStatusNote = "Sign in to GitHub below before starting ${parsed.codespaceName}."
+                                        } else {
+                                            gitHubService.launchCodespaceAndWaitReady(parsed.codespaceName)
+                                                .onSuccess { cs ->
+                                                    setMode(WorkspaceHubMode.GITHUB_CODESPACES)
+                                                    targetUrl = cs.webUrl
+                                                    approvedLoadUrl = cs.webUrl
+                                                    connectionError = null
+                                                    drawerOpen = false
+                                                }
+                                                .onFailure { codespaceStatusNote = it.message ?: "Unable to start Codespace" }
+                                        }
                                     }
                                 }
                             }
@@ -757,35 +799,25 @@ fun VsCodeWorkspaceHubScreen(
                         isCodespaceBusy = false
                     }
                 },
+                onOpenOfficialVsCodeWeb = {
+                    val url = "https://vscode.dev"
+                    connectionError = null
+                    setMode(WorkspaceHubMode.GITHUB_CODESPACES)
+                    targetUrl = url
+                    approvedLoadUrl = url
+                    atomicUrl.set(url)
+                    webViewRef?.loadUrl(url)
+                    drawerOpen = false
+                },
                 onLaunchAiLocalhost = { preferredPort ->
                     scope.launch {
-                        val initialSess = runtime.startLocalCodeServerWorkspace(
+                        val session = runtime.startLocalCodeServerWorkspace(
                             scope = EnvironmentScope.USER_FACING,
                             workspaceSlug = workspaceSlug,
                             preferredPort = preferredPort,
                             wakeLockEnabled = serviceState.wakeLockHeld,
                             mode = WorkspaceHubMode.AI_LOCALHOST,
                         )
-                        val session = if (initialSess.httpReady) {
-                            initialSess
-                        } else {
-                            val wb = runtime.ensureBuiltinWorkbenchServer(
-                                workspaceId = "ws_${storage.sanitizeSlug(workspaceSlug)}",
-                                workspaceSlug = workspaceSlug,
-                                scope = EnvironmentScope.USER_FACING,
-                                preferredPort = preferredPort,
-                            ).getOrNull()
-                            if (wb != null) {
-                                initialSess.copy(
-                                    port = wb.port,
-                                    workbenchUrl = wb.buildLaunchUrl(initialSess.workspaceDir),
-                                    httpReady = true,
-                                    startupDiagnostics = "Built-in Web Workbench active on 127.0.0.1:${wb.port}",
-                                )
-                            } else {
-                                initialSess
-                            }
-                        }
                         aiLocalhostSession = session
                         fallbackPreviewUrl = session.fallbackPreviewUrl
                         setMode(WorkspaceHubMode.AI_LOCALHOST)

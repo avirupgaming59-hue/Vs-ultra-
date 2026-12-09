@@ -59,7 +59,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vsultra.app.R
+import com.vsultra.app.core.github.DeviceCodePrompt
+import com.vsultra.app.core.runtime.OfficialRuntimeInstallState
 import com.vsultra.app.domain.CodespaceRecord
 import com.vsultra.app.domain.ConnectionMode
 import com.vsultra.app.domain.LocalServerStatus
@@ -89,11 +94,14 @@ fun ProfilesScreen(
     val context = LocalContext.current
     val extra = LocalVsExtraColors.current
     val active = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
+    val officialInstallState by viewModel.officialInstallState.collectAsStateWithLifecycle()
+    val deviceCodePrompt by viewModel.deviceCodePrompt.collectAsStateWithLifecycle()
 
     var showNewLocalhostDialog by remember { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
     var showGitHubDialog by remember { mutableStateOf(false) }
     var repoOrCodespaceInput by remember { mutableStateOf("") }
+    var pendingRepoInputAfterAuth by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("profiles_lazy_column"),
@@ -332,10 +340,65 @@ fun ProfilesScreen(
                         )
                     }
 
+                    if (profile.workbenchKind == WorkbenchKind.LOCAL_OFFICIAL_VSCODE) {
+                        when (val st = officialInstallState) {
+                            is OfficialRuntimeInstallState.Downloading -> {
+                                Text(
+                                    "Downloading Official VS Code CLI... ${st.progressPct}% (${st.downloadedBytes / 1024} KB)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                LinearProgressIndicator(
+                                    progress = { (st.progressPct.coerceIn(0, 100)) / 100f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            is OfficialRuntimeInstallState.Extracting -> {
+                                Text(st.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                            is OfficialRuntimeInstallState.Installed -> {
+                                Text(
+                                    "Installed: ${st.binaryKind} (${st.sizeBytes / 1024} KB)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extra.success,
+                                )
+                            }
+                            is OfficialRuntimeInstallState.Failed -> {
+                                Text(
+                                    "Installer error: ${st.message}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            is OfficialRuntimeInstallState.NotInstalled -> {
+                                Text(
+                                    st.note,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extra.textMuted,
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (profile.workbenchKind == WorkbenchKind.LOCAL_OFFICIAL_VSCODE &&
+                            officialInstallState !is OfficialRuntimeInstallState.Installed
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.installOfficialVsCodeCli() },
+                                enabled = officialInstallState !is OfficialRuntimeInstallState.Downloading &&
+                                    officialInstallState !is OfficialRuntimeInstallState.Extracting,
+                                modifier = Modifier.testTag("install_official_vscode_button"),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = "Install Official VS Code CLI", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Install CLI")
+                            }
+                        }
                         if (profile.requiresDevServer) {
                             if (devStatus?.isRunning == true) {
                                 OutlinedButton(onClick = { viewModel.restartServerForProfile(profile) }) {
@@ -417,7 +480,8 @@ fun ProfilesScreen(
                             onClick = {
                                 val trimmed = repoOrCodespaceInput.trim()
                                 val isDirectGithubDevUrl = trimmed.contains(".github.dev", ignoreCase = true)
-                                if (gitHubUsername.isBlank() && !isDirectGithubDevUrl) {
+                                if (!viewModel.isGitHubAuthenticated() && !isDirectGithubDevUrl) {
+                                    pendingRepoInputAfterAuth = trimmed
                                     showGitHubDialog = true
                                 } else {
                                     viewModel.fetchCodespacesForRepoOrUrl(repoOrCodespaceInput) { directUrl, title ->
@@ -565,8 +629,29 @@ fun ProfilesScreen(
     if (showGitHubDialog) {
         GitHubConnectDialog(
             username = gitHubUsername,
+            deviceCodePrompt = deviceCodePrompt,
             onDismiss = { showGitHubDialog = false },
-            onConnectPat = { token -> viewModel.connectGitHubPat(token); showGitHubDialog = false },
+            onConnectPat = { token ->
+                viewModel.connectGitHubPat(token)
+                showGitHubDialog = false
+                val pending = pendingRepoInputAfterAuth
+                if (!pending.isNullOrBlank()) {
+                    pendingRepoInputAfterAuth = null
+                    viewModel.fetchCodespacesForRepoOrUrl(pending) { directUrl, title ->
+                        context.startActivity(
+                            VsCodeWorkspaceActivity.createIntent(
+                                context = context,
+                                url = directUrl,
+                                mode = WorkspaceHubMode.GITHUB_CODESPACES,
+                                workspaceSlug = active.workspaceSlug,
+                                title = title,
+                                desktopUserAgent = viewModel.settings.value.desktopUserAgentEnabled,
+                            ),
+                        )
+                    }
+                }
+            },
+            onRequestDeviceFlow = { clientId -> viewModel.requestGitHubDeviceFlow(clientId) },
             onRefresh = { viewModel.refreshGitHubData(); showGitHubDialog = false },
             onDisconnect = { viewModel.disconnectGitHub(); showGitHubDialog = false },
         )
@@ -593,7 +678,7 @@ private fun NewLocalhostDialog(
     var port by remember { mutableStateOf("8100") }
     var remoteUrl by remember { mutableStateOf("") }
     var remoteFolder by remember { mutableStateOf("") }
-    var wbKind by remember { mutableStateOf(WorkbenchKind.BUILTIN_INAPP_WORKBENCH) }
+    var wbKind by remember { mutableStateOf(WorkbenchKind.LOCAL_OFFICIAL_VSCODE) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -605,9 +690,9 @@ private fun NewLocalhostDialog(
                 OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Preferred Dev Server Port") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
-                        selected = wbKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH,
-                        onClick = { wbKind = WorkbenchKind.BUILTIN_INAPP_WORKBENCH },
-                        label = { Text("Built-in IDE") },
+                        selected = wbKind == WorkbenchKind.LOCAL_OFFICIAL_VSCODE,
+                        onClick = { wbKind = WorkbenchKind.LOCAL_OFFICIAL_VSCODE },
+                        label = { Text("Official CLI") },
                     )
                     FilterChip(
                         selected = wbKind == WorkbenchKind.REMOTE_CODE_SERVER,
@@ -623,7 +708,7 @@ private fun NewLocalhostDialog(
                         label = { Text("Termux") },
                     )
                 }
-                if (wbKind != WorkbenchKind.BUILTIN_INAPP_WORKBENCH) {
+                if (wbKind == WorkbenchKind.REMOTE_CODE_SERVER || wbKind == WorkbenchKind.TERMUX_CODE_SERVER) {
                     OutlinedTextField(
                         value = remoteUrl,
                         onValueChange = { remoteUrl = it },
@@ -691,30 +776,68 @@ private fun AddProfileDialog(
 @Composable
 private fun GitHubConnectDialog(
     username: String,
+    deviceCodePrompt: DeviceCodePrompt? = null,
     onDismiss: () -> Unit,
     onConnectPat: (String) -> Unit,
+    onRequestDeviceFlow: (String) -> Unit = {},
     onRefresh: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     var token by remember { mutableStateOf("") }
+    var deviceClientId by remember { mutableStateOf("") }
+    var useDeviceFlow by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("github_connect_dialog"),
-        title = { Text("GitHub & Codespaces") },
+        title = { Text("GitHub & Codespaces Sign In") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (username.isNotBlank()) {
                     Text("Connected as @$username. Token is stored via Android EncryptedSharedPreferences.")
                 } else {
-                    Text("Sign in with a GitHub Personal Access Token (`repo`, `codespace`) to list repositories and launch Codespaces directly.")
+                    Text("Sign in with a GitHub Personal Access Token (`repo`, `codespace`) or OAuth Device Flow to browse and launch Codespaces.")
                 }
-                OutlinedTextField(
-                    value = token,
-                    onValueChange = { token = it },
-                    label = { Text("GitHub PAT (ghp_... / github_pat_...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("github_pat_input"),
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !useDeviceFlow,
+                        onClick = { useDeviceFlow = false },
+                        label = { Text("PAT Token") },
+                        modifier = Modifier.testTag("github_tab_pat"),
+                    )
+                    FilterChip(
+                        selected = useDeviceFlow,
+                        onClick = { useDeviceFlow = true },
+                        label = { Text("OAuth Device Flow") },
+                        modifier = Modifier.testTag("github_tab_device_flow"),
+                    )
+                }
+                if (!useDeviceFlow) {
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it },
+                        label = { Text("GitHub PAT (ghp_... / github_pat_...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("github_pat_input"),
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = deviceClientId,
+                        onValueChange = { deviceClientId = it },
+                        label = { Text("GitHub OAuth App Client ID") },
+                        placeholder = { Text("Ov23li...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("github_device_client_id_input"),
+                    )
+                    deviceCodePrompt?.let { dc ->
+                        Text(
+                            "Enter code ${dc.userCode} at ${dc.verificationUri}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("github_device_code_banner"),
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -723,8 +846,23 @@ private fun GitHubConnectDialog(
                     OutlinedButton(onClick = onDisconnect) { Text("Disconnect") }
                     OutlinedButton(onClick = onRefresh) { Text("Sync") }
                 }
-                Button(onClick = { if (token.isNotBlank()) onConnectPat(token) else onDismiss() }) {
-                    Text(if (token.isNotBlank()) "Connect" else "Done")
+                Button(
+                    onClick = {
+                        if (useDeviceFlow) {
+                            if (deviceClientId.isNotBlank()) onRequestDeviceFlow(deviceClientId.trim())
+                        } else {
+                            if (token.isNotBlank()) onConnectPat(token.trim()) else onDismiss()
+                        }
+                    },
+                    modifier = Modifier.testTag("github_connect_confirm_button"),
+                ) {
+                    Text(
+                        when {
+                            useDeviceFlow -> "Start Device Flow"
+                            token.isNotBlank() -> "Connect"
+                            else -> "Done"
+                        },
+                    )
                 }
             }
         },

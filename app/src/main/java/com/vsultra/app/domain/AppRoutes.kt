@@ -20,6 +20,9 @@ sealed interface AppRoute {
     data object Settings : AppRoute
 
     @Serializable
+    data object Knowledge : AppRoute
+
+    @Serializable
     data class WorkspaceWebView(
         val profileId: String,
         val overrideUrl: String? = null,

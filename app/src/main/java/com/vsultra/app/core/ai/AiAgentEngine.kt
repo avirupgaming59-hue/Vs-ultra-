@@ -10,11 +10,15 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.vsultra.app.core.agent.AgentPerformanceTracker
 import com.vsultra.app.core.agent.AutonomousCodingAgent
+import com.vsultra.app.core.agent.SelfEvolutionEngine
+import com.vsultra.app.core.knowledge.GitHubKnowledgeEngine
 import com.vsultra.app.domain.AgentExecutionStep
 import com.vsultra.app.domain.AiExecutionMode
 import com.vsultra.app.domain.ChatMessage
 import com.vsultra.app.domain.ChatRole
+import com.vsultra.app.domain.EngineOrigin
 import com.vsultra.app.domain.EnvironmentScope
 import com.vsultra.app.domain.PendingToolConfirmation
 import java.util.concurrent.TimeUnit
@@ -40,6 +44,9 @@ class AiAgentEngine(
     private val tools: AiWorkspaceTools,
     private val orchestratorRouter: AiOrchestratorRouter? = null,
     private val autonomousAgent: AutonomousCodingAgent? = null,
+    private val knowledgeEngine: GitHubKnowledgeEngine? = null,
+    private val performanceTracker: AgentPerformanceTracker? = null,
+    private val selfEvolutionEngine: SelfEvolutionEngine? = null,
 ) {
     private val byokClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -316,6 +323,45 @@ class AiAgentEngine(
             ),
             optionalParameters = listOf("fromNode", "relation", "toNode", "rationale", "verifiedFix", "key", "value"),
         ),
+        ToolSpec(
+            "knowledge_query",
+            "Queries the Unified GitHub Knowledge Brain (67 seed repos, distilled SKILL.md modules, UI/UX & architecture patterns).",
+            mapOf("query" to Schema.string("Topic, library, framework, or security question")),
+        ),
+        ToolSpec(
+            "language_advisor",
+            "Explains why programming languages exist, memory/concurrency trade-offs, and recommends the best language for a requirement.",
+            mapOf("query" to Schema.string("Problem requirements or languages to compare")),
+        ),
+        ToolSpec(
+            "security_audit_workspace",
+            "Runs Cloudflare 5-phase + CodeQL/Semgrep/OWASP + language-specific code audit on workspace files with file:line evidence.",
+            mapOf("path" to Schema.string("Optional relative file or directory path")),
+            optionalParameters = listOf("path"),
+        ),
+        ToolSpec(
+            "ingest_github_repo",
+            "Crawls and distills a GitHub repository URL into UnifiedBrainStore for both Online and Offline AI.",
+            mapOf("url" to Schema.string("GitHub repository URL or owner/repo")),
+        ),
+        ToolSpec(
+            "self_upgrade_skill",
+            "Synthesizes/updates concrete SKILL.md rules from solved errors, fetched docs, or user corrections with protection & verification gates, or rolls back a snapshot.",
+            mapOf(
+                "action" to Schema.string("cycle | learn_error | learn_correction | rollback | lock | unlock"),
+                "errorSignature" to Schema.string("Concrete solved error signature"),
+                "fixSummary" to Schema.string("Verified root-cause fix"),
+                "verificationCommand" to Schema.string("Exact command or tool to verify the fix"),
+                "skillId" to Schema.string("Optional target skill ID"),
+                "snapshotId" to Schema.string("Snapshot ID when action=rollback"),
+            ),
+            optionalParameters = listOf("errorSignature", "fixSummary", "verificationCommand", "skillId", "snapshotId"),
+        ),
+        ToolSpec(
+            "agent_performance_report",
+            "Returns first-pass success rate, retry counts, learned skills count, and recurring weak spots.",
+            emptyMap(),
+        ),
     )
 
     private fun buildToolDeclarations(): List<FunctionDeclaration> = buildToolSpecs().map { spec ->
@@ -362,17 +408,29 @@ class AiAgentEngine(
             )
         }.getOrNull()
 
+        val sharedBrainBlock = if (autonomousAgent == null) {
+            runCatching {
+                knowledgeEngine?.buildSharedBrainPromptBlock(
+                    query = prompt,
+                    workspaceFileNames = tools.listFilePaths(scope, workspaceSlugOrProjectId),
+                ).orEmpty()
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+
         val baseSystemInstruction = """
             You are VS Ultra's Principal Polyglot AI Software Engineer (Antigravity + Claude Code autonomous coding agent), acting as ${role.label} (${role.shortDesc}).
             Execution Mode: ${mode.label}. Target Scope: ${scope.name} ($workspaceSlugOrProjectId). Active Engine: $resolvedModelName.
             Workspace files snapshot:
             $workspaceFileListSummary
             Engineering capabilities across ANY environment (Android/Kotlin, Web/TS/React/Next.js, Node/Express, Python/FastAPI, Rust, Go, C/C++, Docker, SQL, Firebase, Termux Linux):
-            1. Explore deeply before editing: call `memory_query`, `glob_files`, `grep_search`, `read_file_range`, or `web_search`/`fetch_docs`.
+            1. Explore deeply before editing: call `memory_query`, `knowledge_query`, `language_advisor`, `security_audit_workspace`, `glob_files`, `grep_search`, `read_file_range`, or `web_search`/`fetch_docs`.
             2. Write complete, production-ready, zero-placeholder code. Use `apply_exact_patch` for surgical indentation-preserving edits or `create_file` for new modules (snapshots auto-save for `rollback_last_edit`).
-            3. Self-heal autonomously: after writing code in Standard/Autonomous mode, run `run_tests`, `android_build_doctor`, `browser_use(action="verify_localhost")`, and `inspect_errors`. Fix any issues before concluding.
-            4. Persist key architecture decisions with `memory_save_graph` / `save_agent_memory` and use `sync_environments` when bridging AI Internal & User workspaces.
+            3. Self-heal autonomously: after writing code in Standard/Autonomous mode, run `run_tests`, `security_audit_workspace`, `android_build_doctor`, `browser_use(action="verify_localhost")`, and `inspect_errors`. Fix any issues before concluding.
+            4. Continuously self-upgrade: persist architecture & bug->fix knowledge via `memory_save_graph` and synthesize verified lessons into reusable skills via `self_upgrade_skill` (`assets/skills/self-upgrade/SKILL.md`). Never modify protected safety skills.
             ${KnowledgeDocs.linuxAndTermuxMastery}
+            $sharedBrainBlock
             ${preparedContext?.enrichedInstruction.orEmpty()}
             NEVER ask for or output Owner Security Codes, PINs, or private API tokens.
         """.trimIndent()
@@ -412,9 +470,18 @@ class AiAgentEngine(
                 val reply = routed.getOrThrow()
                 val verifyNotes = if (mode != AiExecutionMode.PLAN) {
                     runCatching {
-                        autonomousAgent?.runPostEditVerificationPass(taskId, prompt, scope, workspaceSlugOrProjectId)
+                        autonomousAgent?.runPostEditVerificationPass(
+                            taskId = taskId,
+                            prompt = prompt,
+                            scope = scope,
+                            workspaceSlugOrProjectId = workspaceSlugOrProjectId,
+                            engineOrigin = EngineOrigin.ONLINE,
+                        )
                     }.getOrNull().orEmpty()
-                } else emptyList()
+                } else {
+                    performanceTracker?.recordTaskOutcome(taskId, EngineOrigin.ONLINE, prompt, succeeded = true)
+                    emptyList()
+                }
                 val footer = if (verifyNotes.isNotEmpty()) {
                     "\n\n_Post-edit verification: ${verifyNotes.joinToString(" • ")}_"
                 } else ""
@@ -443,7 +510,21 @@ class AiAgentEngine(
                     onPendingConfirmation = onPendingConfirmation,
                     onProgress = { status -> emit(status) },
                 )
-                emit(result)
+                val verifyNotes = if (mode != AiExecutionMode.PLAN) {
+                    runCatching {
+                        autonomousAgent?.runPostEditVerificationPass(
+                            taskId = taskId,
+                            prompt = prompt,
+                            scope = scope,
+                            workspaceSlugOrProjectId = workspaceSlugOrProjectId,
+                            engineOrigin = EngineOrigin.ONLINE,
+                        )
+                    }.getOrNull().orEmpty()
+                } else emptyList()
+                val footer = if (verifyNotes.isNotEmpty()) {
+                    "\n\n_Post-edit verification: ${verifyNotes.joinToString(" • ")}_"
+                } else ""
+                emit(result + footer)
                 return@flow
             } catch (e: CancellationException) {
                 throw e
@@ -547,9 +628,18 @@ class AiAgentEngine(
                         if (!finalText.isNullOrBlank()) {
                             val verifyNotes = if (mode != AiExecutionMode.PLAN) {
                                 runCatching {
-                                    autonomousAgent?.runPostEditVerificationPass(taskId, prompt, scope, workspaceSlugOrProjectId)
+                                    autonomousAgent?.runPostEditVerificationPass(
+                                        taskId = taskId,
+                                        prompt = prompt,
+                                        scope = scope,
+                                        workspaceSlugOrProjectId = workspaceSlugOrProjectId,
+                                        engineOrigin = EngineOrigin.ONLINE,
+                                    )
                                 }.getOrNull().orEmpty()
-                            } else emptyList()
+                            } else {
+                                performanceTracker?.recordTaskOutcome(taskId, EngineOrigin.ONLINE, prompt, succeeded = true)
+                                emptyList()
+                            }
                             val footer = if (verifyNotes.isNotEmpty()) {
                                 "\n\n_Post-edit verification: ${verifyNotes.joinToString(" • ")}_"
                             } else ""
@@ -695,8 +785,51 @@ class AiAgentEngine(
     ): String {
         val trimmed = prompt.trim()
         val lower = trimmed.lowercase()
+        knowledgeEngine?.initialize()
+        selfEvolutionEngine?.initialize()
+
+        // Run the exact same AutonomousCodingAgent context pipeline offline so SKILL.md,
+        // L1-L3 PersistentMemory, WeakSpots, and UnifiedBrainStore have 100% parity with Online AI.
+        val prepared = runCatching {
+            autonomousAgent?.prepareAgentContext(
+                prompt = trimmed,
+                role = ChatRole.CODER,
+                scope = scope,
+                workspaceSlugOrProjectId = workspaceSlugOrProjectId,
+                sessionId = taskId,
+            )
+        }.getOrNull()
+
+        val isAuditRequest = listOf(
+            "security audit", "code audit", "audit workspace", "audit code", "scan vulnerabilities",
+            "codeql", "semgrep", "owasp", "find secrets", "vulnerability scan",
+        ).any { lower.contains(it) }
+        val isLanguageChoiceRequest = listOf(
+            "why does", "why was", "why were", "why is", "language choice", "which language",
+            "compare language", " vs ", "choose a language", "language philosophy", "language matrix",
+        ).any { lower.contains(it) } && listOf(
+            "c++", "rust", "golang", " go ", "java", "kotlin", "python", "typescript", "javascript",
+            "c#", "csharp", "php", "ruby", "swift", "language", " c ",
+        ).any { " $lower ".contains(it) || lower.contains(it.trim()) }
+        val isRepoIngestRequest = (lower.startsWith("ingest ") || lower.startsWith("learn repo ")) &&
+            lower.contains("github.com/")
+        val isSelfUpgradeRequest = listOf(
+            "self-upgrade", "self upgrade", "run evolution", "upgrade skill", "run self-upgrade cycle",
+        ).any { lower.contains(it) }
+        val isPerformanceReportRequest = listOf(
+            "performance metrics", "performance report", "weak spots", "agent telemetry",
+        ).any { lower.contains(it) }
 
         val (toolName, args) = when {
+            isSelfUpgradeRequest -> "self_upgrade_skill" to JSONObject().put("action", "cycle")
+            isPerformanceReportRequest -> "agent_performance_report" to JSONObject()
+            isAuditRequest -> "security_audit_workspace" to JSONObject()
+            isLanguageChoiceRequest -> "language_advisor" to JSONObject().put("query", trimmed)
+            isRepoIngestRequest -> {
+                val repoUrl = Regex("""https://github\.com/[^\s]+""").find(trimmed)?.value
+                    ?: trimmed.substringAfter(" ").trim()
+                "ingest_github_repo" to JSONObject().put("url", repoUrl)
+            }
             lower.contains("cursor") && (lower.contains("termux") || lower.contains("setup") || lower.contains("install")) ->
                 return """
                     Cursor IDE is a proprietary desktop Electron app and cannot run natively inside Android Termux.
@@ -784,15 +917,77 @@ class AiAgentEngine(
             lower.contains("error") || lower.contains("diagnose") -> "diagnose_runtime" to JSONObject()
             lower.contains("restore") -> "restore_context" to JSONObject()
             lower.contains("checkpoint") -> "create_checkpoint" to JSONObject().put("summary", trimmed)
-            else -> return "Offline Workspace Assistant ready for `${scope.name}:$workspaceSlugOrProjectId` (${tools.allToolNames.size} tools active).\n" +
-                "Try: `Create a localhost workspace`, `Build doctor`, `Verify localhost`, `Skills`, `Glob *.kt`, `Memory query`, `Index symbols`, `Grep TODO`, `Git status`, or `Diagnose runtime`."
+            else -> {
+                val evolvedSkills = prepared?.matchedSkills?.filter { it.metadata.isEvolved }.orEmpty()
+                val brainContext = prepared?.sharedBrainSummary?.ifBlank { null }
+                    ?: knowledgeEngine?.buildSharedBrainPromptBlock(
+                        query = trimmed,
+                        workspaceFileNames = tools.listFilePaths(scope, workspaceSlugOrProjectId),
+                    ).orEmpty()
+                if (evolvedSkills.isNotEmpty()) {
+                    val skillBlock = evolvedSkills.joinToString("\n\n") { doc ->
+                        "### Applied Self-Learned Skill `${doc.metadata.id}` (v${doc.metadata.version})\n${doc.markdownBody}"
+                    }
+                    runCatching {
+                        autonomousAgent?.runPostEditVerificationPass(
+                            taskId = taskId,
+                            prompt = trimmed,
+                            scope = scope,
+                            workspaceSlugOrProjectId = workspaceSlugOrProjectId,
+                            engineOrigin = EngineOrigin.OFFLINE,
+                        )
+                    }
+                    return buildString {
+                        appendLine(skillBlock)
+                        if (brainContext.isNotBlank()) {
+                            appendLine()
+                            appendLine(brainContext.take(1200))
+                        }
+                    }.trim()
+                } else if (brainContext.isNotBlank() && trimmed.length >= 6) {
+                    "knowledge_query" to JSONObject().put("query", trimmed)
+                } else {
+                    performanceTracker?.recordTaskOutcome(taskId, EngineOrigin.OFFLINE, trimmed, succeeded = true)
+                    return "Offline Workspace Assistant ready for `${scope.name}:$workspaceSlugOrProjectId` (${tools.allToolNames.size} tools active).\n" +
+                        "Try: `Security audit`, `Why was Rust created vs Go`, `FastAPI React full-stack pattern`, `Run self-upgrade cycle`, `Performance metrics`, `Build doctor`, `Verify localhost`, `Skills`, `Memory query`, or `Diagnose runtime`."
+                }
+            }
         }
 
         return when (val outcome = tools.invokeTool(taskId, 1, toolName, args, scope, workspaceSlugOrProjectId, mode)) {
             is ToolExecutionOutcome.Executed -> {
                 onStepExecuted(outcome.step)
-                autonomousAgent?.publishInspectorSnapshot()
-                outcome.output
+                val verifyNotes = if (mode != AiExecutionMode.PLAN) {
+                    runCatching {
+                        autonomousAgent?.runPostEditVerificationPass(
+                            taskId = taskId,
+                            prompt = trimmed,
+                            scope = scope,
+                            workspaceSlugOrProjectId = workspaceSlugOrProjectId,
+                            engineOrigin = EngineOrigin.OFFLINE,
+                        )
+                    }.getOrNull().orEmpty()
+                } else {
+                    performanceTracker?.recordTaskOutcome(taskId, EngineOrigin.OFFLINE, trimmed, succeeded = true)
+                    emptyList()
+                }
+                val evolvedMatches = prepared?.matchedSkills?.filter { it.metadata.isEvolved }.orEmpty()
+                buildString {
+                    append(outcome.output)
+                    if (evolvedMatches.isNotEmpty()) {
+                        appendLine("\n\n### Applied Self-Learned Rule Parity")
+                        evolvedMatches.forEach { doc ->
+                            appendLine("- **${doc.metadata.title}** (`${doc.metadata.id}` v${doc.metadata.version}):")
+                            doc.markdownBody.lines()
+                                .filter { it.startsWith("- ") }
+                                .take(3)
+                                .forEach { appendLine("  $it") }
+                        }
+                    }
+                    if (verifyNotes.isNotEmpty()) {
+                        append("\n\n_Post-edit verification: ${verifyNotes.joinToString(" • ")}_")
+                    }
+                }
             }
             is ToolExecutionOutcome.NeedsConfirmation -> {
                 onPendingConfirmation(outcome.confirmation)

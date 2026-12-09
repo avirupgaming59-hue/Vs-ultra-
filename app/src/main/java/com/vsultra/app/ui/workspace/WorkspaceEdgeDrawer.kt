@@ -89,6 +89,7 @@ fun WorkspaceEdgeDrawerOverlay(
     codespaces: List<CodespaceRecord>,
     isCodespaceBusy: Boolean,
     codespaceStatusNote: String?,
+    isGitHubSignedIn: Boolean = false,
     aiLocalhostSession: LocalCodeServerSession?,
     terminalLines: List<String>,
     activeLocalPorts: List<Int>,
@@ -97,8 +98,10 @@ fun WorkspaceEdgeDrawerOverlay(
     onToggleDesktopUa: (Boolean) -> Unit,
     onToggleExtraKeys: (Boolean) -> Unit,
     onToggleWakeLock: (Boolean) -> Unit,
+    onConnectGitHubPat: (String) -> Unit = {},
     onFetchCodespacesForInput: (String) -> Unit,
     onLaunchCodespace: (CodespaceRecord) -> Unit,
+    onOpenOfficialVsCodeWeb: () -> Unit = {},
     onLaunchAiLocalhost: (Int) -> Unit,
     onRunDrawerTerminalCommand: (String) -> Unit,
     onOpenPortInWebView: (Int) -> Unit,
@@ -293,9 +296,30 @@ fun WorkspaceEdgeDrawerOverlay(
                         if (!codespaceStatusNote.isNullOrBlank()) {
                             Text(codespaceStatusNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
-                        if (codespaces.isEmpty()) {
+                        if (!isGitHubSignedIn) {
+                            var drawerPat by remember { mutableStateOf("") }
+                            OutlinedTextField(
+                                value = drawerPat,
+                                onValueChange = { drawerPat = it },
+                                label = { Text("GitHub PAT (ghp_...)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("drawer_github_pat_input"),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    if (drawerPat.isNotBlank()) {
+                                        onConnectGitHubPat(drawerPat.trim())
+                                        drawerPat = ""
+                                    }
+                                },
+                                enabled = !isCodespaceBusy && drawerPat.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth().testTag("drawer_github_signin_button"),
+                            ) {
+                                Text("Sign In with GitHub PAT")
+                            }
+                        } else if (codespaces.isEmpty()) {
                             Text(
-                                "No Codespaces loaded yet. Sign in to GitHub in Accounts & fetch.",
+                                "No Codespaces loaded yet. Enter a repo URL or tap List Mine.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = extra.textMuted,
                             )
@@ -361,7 +385,15 @@ fun WorkspaceEdgeDrawerOverlay(
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Start & Open Localhost IDE")
+                            Text("Start & Open Local Official VS Code")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenOfficialVsCodeWeb,
+                            modifier = Modifier.fillMaxWidth().testTag("drawer_open_vscode_dev_button"),
+                        ) {
+                            Icon(Icons.Rounded.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Official vscode.dev (Web)")
                         }
                         aiLocalhostSession?.let { sess ->
                             Text(

@@ -40,12 +40,85 @@ data class SkillMetadata(
     val triggers: List<String> = emptyList(),
     val sourceUrl: String = "builtin://skills",
     val isCustomImported: Boolean = false,
+    val isEvolved: Boolean = false,
+    val isCoreProtected: Boolean = false,
+    val isUserLocked: Boolean = false,
+    val version: Int = 1,
 )
 
 @Serializable
 data class CodingSkillDocument(
     val metadata: SkillMetadata,
     val markdownBody: String,
+)
+
+@Serializable
+enum class EngineOrigin {
+    ONLINE,
+    OFFLINE,
+}
+
+@Serializable
+data class TaskPerformanceRecord(
+    val id: String,
+    val taskId: String,
+    val engineOrigin: EngineOrigin,
+    val category: String,
+    val promptSummary: String,
+    val succeededFirstPass: Boolean,
+    val retryCount: Int = 0,
+    val rollbackCount: Int = 0,
+    val errorSignature: String = "",
+    val appliedSkillIds: List<String> = emptyList(),
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class WeakSpotMetric(
+    val key: String,
+    val category: String,
+    val failureCount: Int,
+    val retryCount: Int,
+    val lastErrorSummary: String,
+    val lastSeenAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class AgentPerformanceMetrics(
+    val totalTasks: Int = 0,
+    val firstPassSuccessCount: Int = 0,
+    val firstPassSuccessRatePct: Float = 100f,
+    val totalSelfHealingRetries: Int = 0,
+    val userCorrectionsOrRollbacks: Int = 0,
+    val weakSpots: List<WeakSpotMetric> = emptyList(),
+    val recentTasks: List<TaskPerformanceRecord> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class SkillEvolutionSnapshot(
+    val id: String,
+    val skillId: String,
+    val skillTitle: String,
+    val version: Int,
+    val triggerReason: String,
+    val sourceErrorSignature: String = "",
+    val previousMarkdown: String = "",
+    val newMarkdown: String,
+    val diffSummary: String,
+    val sanityCheckPassed: Boolean,
+    val sanityCheckNotes: String,
+    val appliedByEngine: String = "SHARED",
+    val timestampMs: Long = System.currentTimeMillis(),
+    val rolledBack: Boolean = false,
+)
+
+@Serializable
+data class SelfUpgradeCycleResult(
+    val generatedOrUpdatedCount: Int,
+    val skippedOrBlockedCount: Int,
+    val snapshotIds: List<String>,
+    val summary: String,
 )
 
 enum class MemoryLayer(val label: String) {
@@ -139,4 +212,9 @@ data class AgentInspectorState(
     val backgroundProcesses: List<BackgroundProcessEntry> = emptyList(),
     val reviewNotes: List<String> = emptyList(),
     val isPausedForApproval: Boolean = false,
+    val performanceMetrics: AgentPerformanceMetrics = AgentPerformanceMetrics(),
+    val learnedSkillsCount: Int = 0,
+    val evolutionHistory: List<SkillEvolutionSnapshot> = emptyList(),
+    val lastEvolutionSummary: String = "",
+    val lastBackgroundSyncNote: String = "",
 )

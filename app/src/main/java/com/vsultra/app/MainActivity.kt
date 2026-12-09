@@ -75,6 +75,7 @@ import com.vsultra.app.ui.components.AccountLoginHubDialog
 import com.vsultra.app.ui.components.RuntimeDiagnosticsDialog
 import com.vsultra.app.ui.components.TopRightAccountCornerActions
 import com.vsultra.app.ui.screens.AiChatScreen
+import com.vsultra.app.ui.screens.KnowledgeHubScreen
 import com.vsultra.app.ui.screens.PhoneFilesScreen
 import com.vsultra.app.ui.screens.ProfilesScreen
 import com.vsultra.app.ui.screens.SettingsScreen
@@ -158,6 +159,13 @@ private fun VsUltraAppShell(
     val isPinLocked by viewModel.isPinLocked.collectAsStateWithLifecycle()
     val deviceCodePrompt by viewModel.deviceCodePrompt.collectAsStateWithLifecycle()
     val firebaseAvailability by viewModel.firebaseAvailability.collectAsStateWithLifecycle()
+    val seedRepos by viewModel.seedRepos.collectAsStateWithLifecycle()
+    val languageProfiles by viewModel.languageProfiles.collectAsStateWithLifecycle()
+    val repoPatterns by viewModel.repoPatterns.collectAsStateWithLifecycle()
+    val availableSkills by viewModel.availableSkills.collectAsStateWithLifecycle()
+    val brainSyncStatus by viewModel.brainSyncStatus.collectAsStateWithLifecycle()
+    val latestAuditReport by viewModel.latestAuditReport.collectAsStateWithLifecycle()
+    val officialInstallState by viewModel.officialInstallState.collectAsStateWithLifecycle()
     var showAccountHubDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -329,7 +337,7 @@ private fun VsUltraAppShell(
                                             workspaceSlug = profile.workspaceSlug,
                                             title = profile.name,
                                             desktopUserAgent = settings.desktopUserAgentEnabled,
-                                            localHttpReady = profile.workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH || isDevPreviewOverride,
+                                            localHttpReady = (profile.workbenchKind == WorkbenchKind.LOCAL_OFFICIAL_VSCODE && profile.isHealthy) || isDevPreviewOverride,
                                         ),
                                     )
                                 },
@@ -369,6 +377,9 @@ private fun VsUltraAppShell(
                                 agentSteps = agentSteps,
                                 pendingConfirmation = pendingConf,
                                 interruptedSpring = interruptedSpring,
+                                onOpenKnowledgeHub = {
+                                    navController.navigate(AppRoute.Knowledge) { launchSingleTop = true }
+                                },
                             )
                         }
                         composable<AppRoute.Settings> {
@@ -379,6 +390,25 @@ private fun VsUltraAppShell(
                                 backups = backups,
                                 cloudManifests = cloudBackupManifests,
                                 firebaseAvailability = firebaseAvailability,
+                                onOpenKnowledgeHub = {
+                                    navController.navigate(AppRoute.Knowledge) { launchSingleTop = true }
+                                },
+                            )
+                        }
+                        composable<AppRoute.Knowledge> {
+                            KnowledgeHubScreen(
+                                viewModel = viewModel,
+                                repos = seedRepos,
+                                languages = languageProfiles,
+                                patterns = repoPatterns,
+                                skills = availableSkills,
+                                syncStatus = brainSyncStatus,
+                                latestAudit = latestAuditReport,
+                                onBack = { navController.popBackStack() },
+                                onAskAiPrompt = { prompt ->
+                                    navController.navigate(AppRoute.AiChat) { launchSingleTop = true }
+                                    viewModel.sendChatPrompt(prompt)
+                                },
                             )
                         }
                         composable<AppRoute.WorkspaceWebView> { entry ->
@@ -414,6 +444,8 @@ private fun VsUltraAppShell(
             RuntimeDiagnosticsDialog(
                 verification = verification,
                 devPreviewUrl = previewUrl,
+                officialInstallState = officialInstallState,
+                onInstallOfficialVsCode = { url -> viewModel.installOfficialVsCodeCli(url) },
                 onDismiss = { viewModel.clearLaunchVerification() },
                 onRetry = { updatedProfile ->
                     viewModel.clearLaunchVerification()
@@ -431,6 +463,7 @@ private fun VsUltraAppShell(
                                 workspaceSlug = verified.profile.workspaceSlug,
                                 title = verified.profile.name,
                                 desktopUserAgent = settings.desktopUserAgentEnabled,
+                                localHttpReady = verified.workbenchVerified,
                             ),
                         )
                     }

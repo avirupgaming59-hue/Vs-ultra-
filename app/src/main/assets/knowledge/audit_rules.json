@@ -1,0 +1,134 @@
+[
+  {
+    "id": "SEC_HARDCODED_SECRET",
+    "source": "andrew/semgrep-codeql + OWASP/CheatSheetSeries",
+    "cwe": "CWE-798",
+    "severity": "CRITICAL",
+    "title": "Hardcoded API Key / Private Token / Password Literal",
+    "languages": ["all"],
+    "regex": "(?i)((api[_-]?key|api[_-]?token|secret([_-]?key)?|password|passwd|auth[_-]?token|private[_-]?key)\\s*[:=]\\s*[\"'][^\"'\\s$]{8,}[\"']|[\"'](ghp_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z\\-_]{20,})[\"'])",
+    "excludeRegex": "(?i)(\\bexample\\b|example[_-]?key|placeholder|your_|test_key|dummy|BuildConfig|System\\.getenv|process\\.env|REDACTED)",
+    "remediation": "Move secrets into EncryptedSharedPreferences, environment variables / BuildConfig Secrets panel, and redact before logging."
+  },
+  {
+    "id": "SEC_SQL_INJECTION_CONCAT",
+    "source": "github/codeql + sqlalchemy/sqlalchemy + fastapi/sqlmodel",
+    "cwe": "CWE-89",
+    "severity": "CRITICAL",
+    "title": "Potential SQL Injection via String Interpolation / Concatenation",
+    "languages": ["python", "kotlin", "java", "js", "ts", "php", "go", "ruby"],
+    "regex": "(?i)(rawQuery|execSQL|executeQuery|executeUpdate|sqlalchemy\\.text|text\\(|SELECT\\s+.*FROM|INSERT\\s+INTO|UPDATE\\s+.*SET|DELETE\\s+FROM).*(\\$\\{?|f[\"']|\\+\\s*[A-Za-z_][A-Za-z0-9_]*)",
+    "excludeRegex": "(?i)(\\?|:email|@Param|bind|PLACEHOLDER)",
+    "remediation": "Replace interpolated SQL strings with parameterized queries (? / :param / bound ORM filters)."
+  },
+  {
+    "id": "SEC_COMMAND_INJECTION",
+    "source": "github/codeql + andrew/semgrep-codeql",
+    "cwe": "CWE-78",
+    "severity": "HIGH",
+    "title": "Shell / Command Injection Risk (shell=True or Raw Command Concat)",
+    "languages": ["python", "js", "ts", "java", "kotlin", "go", "php", "ruby"],
+    "regex": "(?i)(shell\\s*=\\s*True|Runtime\\.getRuntime\\(\\)\\.exec\\(|child_process\\.exec\\(|os\\.system\\(|proc_open\\(|passthru\\()",
+    "excludeRegex": "(?i)(CommandSafetyValidator|shlex\\.quote|execFile)",
+    "remediation": "Pass argument arrays (ProcessBuilder / execFile / subprocess.run(..., shell=False)) and enforce CommandSafetyValidator."
+  },
+  {
+    "id": "SEC_UNSAFE_DESERIALIZATION_EVAL",
+    "source": "OWASP/CheatSheetSeries + andrew/semgrep-codeql",
+    "cwe": "CWE-502",
+    "severity": "HIGH",
+    "title": "Unsafe Code Evaluation or Untrusted Deserialization (eval / pickle / ObjectInputStream)",
+    "languages": ["python", "js", "ts", "java", "php", "ruby"],
+    "regex": "(?i)(\\beval\\(|\\bexec\\(|pickle\\.loads\\(|yaml\\.load\\(|ObjectInputStream\\(|unserialize\\()",
+    "excludeRegex": "(?i)(SafeLoader|JSON\\.parse|test_mock)",
+    "remediation": "Use JSON/kotlinx.serialization/Pydantic or yaml.safe_load instead of dynamic code eval or native binary deserializers."
+  },
+  {
+    "id": "SEC_XSS_DANGEROUS_HTML",
+    "source": "github/codeql + vercel-labs/agent-skills",
+    "cwe": "CWE-79",
+    "severity": "HIGH",
+    "title": "DOM XSS / Unsafe HTML Sink (innerHTML / dangerouslySetInnerHTML / document.write)",
+    "languages": ["js", "ts", "html"],
+    "regex": "(?i)(\\.innerHTML\\s*=|dangerouslySetInnerHTML|document\\.write\\(|v-html\\s*=)",
+    "excludeRegex": "(?i)(DOMPurify\\.sanitize|escapeHtml|safeText)",
+    "remediation": "Assign .textContent / safe React JSX bindings, or sanitize untrusted HTML with DOMPurify before rendering."
+  },
+  {
+    "id": "SEC_ANDROID_WEBVIEW_UNSAFE",
+    "source": "OWASP/CheatSheetSeries + yogeshpaliyal/android-resources",
+    "cwe": "CWE-749",
+    "severity": "HIGH",
+    "title": "Insecure Android WebView Configuration (Universal File Access or Unchecked SSL Error)",
+    "languages": ["kotlin", "java"],
+    "regex": "(setAllowUniversalAccessFromFileURLs\\s*\\(\\s*true\\)|setAllowFileAccessFromFileURLs\\s*\\(\\s*true\\)|handler\\.proceed\\(\\))",
+    "excludeRegex": "(?i)(allowLoopback|isTrustedOrigin)",
+    "remediation": "Disable universal/file URL access in WebView settings and NEVER unconditionally call SslErrorHandler.proceed()."
+  },
+  {
+    "id": "SEC_WEAK_CRYPTO",
+    "source": "OWASP/CheatSheetSeries + andrew/semgrep-codeql",
+    "cwe": "CWE-327",
+    "severity": "MEDIUM",
+    "title": "Weak Cryptography Algorithm (MD5 / SHA-1 / DES / AES-ECB / Insecure Random)",
+    "languages": ["all"],
+    "regex": "(?i)(MessageDigest\\.getInstance\\(\\s*[\"'](MD5|SHA-?1)[\"']|Cipher\\.getInstance\\(\\s*[\"']AES(/ECB)?[\"']|hashlib\\.(md5|sha1)\\(|Math\\.random\\()",
+    "excludeRegex": "(?i)(checksum_non_crypto|uuid_display)",
+    "remediation": "Use SHA-256+, AES-256-GCM with random IV, PBKDF2-HMAC-SHA256/Argon2 for passwords, and SecureRandom / secrets module for tokens."
+  },
+  {
+    "id": "SEC_CLEARTEXT_HTTP_NON_LOOPBACK",
+    "source": "OWASP/CheatSheetSeries + andrew/semgrep-codeql",
+    "cwe": "CWE-319",
+    "severity": "MEDIUM",
+    "title": "Cleartext Non-Loopback http:// Endpoint",
+    "languages": ["all"],
+    "regex": "http://(?!(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|schemas\\.android\\.com|www\\.w3\\.org|example\\.com))[A-Za-z0-9._-]+",
+    "excludeRegex": "(?i)(http://127\\.0\\.0\\.1|http://localhost)",
+    "remediation": "Upgrade external endpoints to https:// and restrict cleartext traffic strictly to 127.0.0.1/localhost."
+  },
+  {
+    "id": "LANG_KOTLIN_UNSAFE_BANG_GLOBALSCOPE",
+    "source": "KotlinBy/awesome-kotlin + yogeshpaliyal/android-resources",
+    "cwe": "CWE-476",
+    "severity": "MEDIUM",
+    "title": "Kotlin Non-Null Assertion (!!) or Unstructured GlobalScope",
+    "languages": ["kotlin"],
+    "regex": "(\\bGlobalScope\\.launch\\b|\\bGlobalScope\\.async\\b|[A-Za-z0-9_\\)]!!)",
+    "excludeRegex": "(?i)(//\\s*safe|test)",
+    "remediation": "Replace !! with safe calls (?. / ?: / requireNotNull) and replace GlobalScope with viewModelScope or structured CoroutineScope."
+  },
+  {
+    "id": "LANG_PYTHON_MYPY_BARE_EXCEPT",
+    "source": "python/mypy + psf/black",
+    "cwe": "CWE-396",
+    "severity": "LOW",
+    "title": "Python Broad Bare Except or Mutable Default Argument Anti-Pattern",
+    "languages": ["python"],
+    "regex": "(^\\s*except\\s*:|def\\s+[A-Za-z0-9_]+\\([^)]*=\\s*(\\[\\]|\\{\\})[^)]*\\))",
+    "excludeRegex": "(?i)(noqa)",
+    "remediation": "Catch explicit exception types (except ValueError:) and use None default with inside-function list/dict initialization."
+  },
+  {
+    "id": "LANG_RUST_UNWRAP_UNSAFE",
+    "source": "rust-unofficial/awesome-rust",
+    "cwe": "CWE-248",
+    "severity": "MEDIUM",
+    "title": "Rust Production Panic Risk (.unwrap() or Unaudited unsafe Block)",
+    "languages": ["rust"],
+    "regex": "(\\.unwrap\\(\\)|\\bunsafe\\s*\\{)",
+    "excludeRegex": "(?i)(//\\s*SAFETY:|#\\[test\\])",
+    "remediation": "Propagate Result via ? or handle Option cleanly, and document // SAFETY invariants on every unsafe block."
+  },
+  {
+    "id": "LANG_C_UNSAFE_BUFFER_API",
+    "source": "kozross/awesome-c + fffaraz/awesome-cpp",
+    "cwe": "CWE-120",
+    "severity": "CRITICAL",
+    "title": "Unsafe Unbounded C/C++ String Function (strcpy / strcat / gets / sprintf)",
+    "languages": ["c", "cpp"],
+    "regex": "\\b(gets|strcpy|strcat|sprintf|vsprintf)\\s*\\(",
+    "excludeRegex": "(?i)(strncpy|snprintf|strcpy_s)",
+    "remediation": "Replace with bounds-checked snprintf, strlcpy, or std::string / std::span."
+  }
+]

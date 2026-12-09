@@ -18,6 +18,10 @@ object WebViewOriginPolicy {
         "visualstudio.com",
         "login.microsoftonline.com",
         "login.live.com",
+        "msauth.net",
+        "msftauth.net",
+        "microsoft.com",
+        "live.com",
     )
 
     fun isTrustedOrigin(pageUrl: String?, allowedCustomHost: String? = null): Boolean {

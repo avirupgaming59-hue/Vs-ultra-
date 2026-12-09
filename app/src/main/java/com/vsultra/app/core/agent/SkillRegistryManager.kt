@@ -1,5 +1,6 @@
 package com.vsultra.app.core.agent
 
+import android.content.Context
 import com.vsultra.app.core.storage.InternalStorageManager
 import com.vsultra.app.domain.CodingSkillDocument
 import com.vsultra.app.domain.SkillMetadata
@@ -18,6 +19,7 @@ import kotlinx.coroutines.withContext
  */
 class SkillRegistryManager(
     private val storage: InternalStorageManager,
+    private val context: Context? = null,
 ) {
     private val skillsDir: File
         get() = File(storage.internalAiContextDir, "skills").apply { mkdirs() }
@@ -52,6 +54,21 @@ class SkillRegistryManager(
                 file.writeText(content)
             }
         }
+        val mgr = context?.assets ?: return
+        val listedDirs = runCatching { mgr.list("skills").orEmpty().toList() }.getOrDefault(emptyList())
+        val candidateFolders = (listedDirs + BUNDLED_ASSET_SKILL_IDS).distinct()
+        candidateFolders.forEach { folder ->
+            runCatching {
+                val skillText = mgr.open("skills/$folder/SKILL.md").bufferedReader().use { it.readText() }
+                if (skillText.isNotBlank()) {
+                    val destDir = File(skillsDir, storage.sanitizeSlug(folder)).apply { mkdirs() }
+                    val destFile = File(destDir, "SKILL.md")
+                    if (!destFile.exists()) {
+                        destFile.writeText(skillText)
+                    }
+                }
+            }
+        }
     }
 
     fun refreshCatalog(): List<SkillMetadata> {
@@ -64,21 +81,82 @@ class SkillRegistryManager(
         return list
     }
 
-    fun selectRelevantSkills(prompt: String, workspaceFileNames: List<String>, maxSkills: Int = 2): List<CodingSkillDocument> {
+    fun selectRelevantSkills(prompt: String, workspaceFileNames: List<String>, maxSkills: Int = 4): List<CodingSkillDocument> {
         val haystack = (prompt + " " + workspaceFileNames.joinToString(" ")).lowercase()
         val scored = _catalog.value.map { meta ->
-            val hits = meta.triggers.count { trig ->
-                val clean = trig.trim().lowercase()
-                clean.isNotEmpty() && haystack.contains(clean)
-            }
-            meta to hits
+            meta to scoreSkillMatch(meta, haystack)
         }.filter { it.second > 0 }
-            .sortedByDescending { it.second }
+            .sortedWith(
+                compareByDescending<Pair<SkillMetadata, Int>> { it.second }
+                    .thenByDescending { it.first.isEvolved },
+            )
             .take(maxSkills)
 
         val docs = scored.mapNotNull { (meta, _) -> loadSkill(meta.id) }
         _loadedForTurn.value = docs.map { it.metadata }
         return docs
+    }
+
+    fun scoreSkillMatch(meta: SkillMetadata, haystackLower: String): Int {
+        val triggerHits = meta.triggers.sumOf { trig ->
+            val clean = trig.trim().lowercase()
+            when {
+                clean.isEmpty() -> 0
+                haystackLower.contains(clean) -> if (clean.contains(' ') || clean.contains('-') || clean.contains('_')) 3 else 2
+                else -> 0
+            }
+        }
+        val titleBoost = if (meta.title.lowercase().split(' ').count { it.length >= 4 && haystackLower.contains(it) } >= 2) 1 else 0
+        val evolvedBoost = if (meta.isEvolved && triggerHits > 0) 1 else 0
+        return triggerHits + titleBoost + evolvedBoost
+    }
+
+    fun readRawSkillMarkdown(skillId: String): String? {
+        val cleanId = storage.sanitizeSlug(skillId)
+        val file = File(File(skillsDir, cleanId), "SKILL.md")
+        return if (file.exists()) file.readText() else null
+    }
+
+    fun isCoreProtectedSkill(skillId: String): Boolean =
+        storage.sanitizeSlug(skillId) in CORE_PROTECTED_SKILL_IDS
+
+    fun setSkillUserLocked(skillId: String, locked: Boolean): Boolean {
+        val cleanId = storage.sanitizeSlug(skillId)
+        val file = File(File(skillsDir, cleanId), "SKILL.md")
+        if (!file.exists()) return false
+        val doc = parseSkillDocument(cleanId, file.readText(), isCustom = false) ?: return false
+        upsertSkillDocument(
+            id = doc.metadata.id,
+            title = doc.metadata.title,
+            description = doc.metadata.description,
+            triggers = doc.metadata.triggers,
+            sourceUrl = doc.metadata.sourceUrl,
+            markdownBody = doc.markdownBody,
+            isCustom = doc.metadata.isCustomImported,
+            isEvolved = doc.metadata.isEvolved,
+            isCoreProtected = doc.metadata.isCoreProtected,
+            isUserLocked = locked,
+            version = doc.metadata.version,
+        )
+        return true
+    }
+
+    fun deleteSkillSafely(skillId: String, confirmedUserLocked: Boolean = false): Result<String> {
+        val cleanId = storage.sanitizeSlug(skillId)
+        if (isCoreProtectedSkill(cleanId)) {
+            return Result.failure(SecurityException("Core safety/evolution skill '$cleanId' cannot be deleted."))
+        }
+        val existing = _catalog.value.firstOrNull { it.id == cleanId }
+        if (existing?.isCoreProtected == true) {
+            return Result.failure(SecurityException("Protected skill '$cleanId' cannot be deleted."))
+        }
+        if (existing?.isUserLocked == true && !confirmedUserLocked) {
+            return Result.failure(SecurityException("User-locked skill '$cleanId' requires confirmation before deletion."))
+        }
+        val dir = File(skillsDir, cleanId)
+        if (dir.exists()) dir.deleteRecursively()
+        refreshCatalog()
+        return Result.success("Removed skill '$cleanId'.")
     }
 
     fun loadSkill(skillId: String): CodingSkillDocument? {
@@ -117,24 +195,75 @@ class SkillRegistryManager(
         val doc = parseSkillDocument(derivedId, trimmed, isCustom = true, sourceOverride = normalizedUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("Unable to parse valid SKILL.md content."))
 
-        val dir = File(skillsDir, doc.metadata.id).apply { mkdirs() }
+        upsertSkillDocument(
+            id = doc.metadata.id,
+            title = doc.metadata.title,
+            description = doc.metadata.description,
+            triggers = doc.metadata.triggers,
+            sourceUrl = normalizedUrl,
+            markdownBody = doc.markdownBody,
+            isCustom = true,
+        )
+        Result.success(doc.metadata)
+    }
+
+    fun upsertSkillDocument(
+        id: String,
+        title: String,
+        description: String,
+        triggers: List<String>,
+        sourceUrl: String,
+        markdownBody: String,
+        isCustom: Boolean = false,
+        isEvolved: Boolean = false,
+        isCoreProtected: Boolean = false,
+        isUserLocked: Boolean = false,
+        version: Int = 1,
+    ): SkillMetadata {
+        val cleanId = storage.sanitizeSlug(id)
+        val protectedFlag = isCoreProtected || isCoreProtectedSkill(cleanId)
+        val dir = File(skillsDir, cleanId).apply { mkdirs() }
         val targetFile = File(dir, "SKILL.md")
         targetFile.writeText(
             buildString {
                 appendLine("---")
-                appendLine("id: ${doc.metadata.id}")
-                appendLine("title: ${doc.metadata.title}")
-                appendLine("description: ${doc.metadata.description}")
-                appendLine("triggers: ${doc.metadata.triggers.joinToString(", ")}")
-                appendLine("source: $normalizedUrl")
-                appendLine("custom: true")
+                appendLine("id: $cleanId")
+                appendLine("title: ${title.replace('\n', ' ')}")
+                appendLine("description: ${description.replace('\n', ' ')}")
+                appendLine("triggers: ${triggers.joinToString(", ")}")
+                appendLine("source: $sourceUrl")
+                if (isCustom) appendLine("custom: true")
+                if (isEvolved) appendLine("evolved: true")
+                if (protectedFlag) appendLine("protected: true")
+                if (isUserLocked) appendLine("locked: true")
+                if (version > 1) appendLine("version: $version")
                 appendLine("---")
                 appendLine()
-                appendLine(doc.markdownBody.trim())
+                appendLine(markdownBody.trim())
             },
         )
         refreshCatalog()
-        Result.success(doc.metadata)
+        return SkillMetadata(
+            id = cleanId,
+            title = title,
+            description = description,
+            triggers = triggers,
+            sourceUrl = sourceUrl,
+            isCustomImported = isCustom,
+            isEvolved = isEvolved,
+            isCoreProtected = protectedFlag,
+            isUserLocked = isUserLocked,
+            version = version,
+        )
+    }
+
+    fun writeRawSkillMarkdown(skillId: String, rawMarkdown: String): SkillMetadata? {
+        val cleanId = storage.sanitizeSlug(skillId)
+        val doc = parseSkillDocument(cleanId, rawMarkdown, isCustom = true) ?: return null
+        val dir = File(skillsDir, cleanId).apply { mkdirs() }
+        File(dir, "SKILL.md").writeText(rawMarkdown.trimEnd() + "\n")
+        refreshCatalog()
+        return doc.metadata
     }
 
     fun buildCompactRegistryIndex(): String {
@@ -143,7 +272,8 @@ class SkillRegistryManager(
         return buildString {
             appendLine("### On-Demand Coding Skills Index (call `load_skill` when needed)")
             skills.forEach { s ->
-                appendLine("- `${s.id}`: ${s.description}")
+                val badge = if (s.isEvolved) " [evolved v${s.version}]" else ""
+                appendLine("- `${s.id}`$badge: ${s.description}")
             }
         }.trimEnd()
     }
@@ -158,7 +288,7 @@ class SkillRegistryManager(
         return clean
     }
 
-    private fun parseSkillDocument(
+    fun parseSkillDocument(
         fallbackId: String,
         rawText: String,
         isCustom: Boolean,
@@ -172,6 +302,10 @@ class SkillRegistryManager(
         var triggers = listOf(fallbackId)
         var source = sourceOverride ?: "builtin://skills"
         var customFlag = isCustom
+        var evolvedFlag = false
+        var protectedFlag = isCoreProtectedSkill(fallbackId)
+        var lockedFlag = false
+        var version = 1
         var body = text
 
         if (text.startsWith("---")) {
@@ -189,10 +323,15 @@ class SkillRegistryManager(
                         "triggers" -> if (v.isNotBlank()) triggers = v.split(',').map { it.trim() }.filter { it.isNotEmpty() }
                         "source" -> if (v.isNotBlank() && sourceOverride == null) source = v
                         "custom" -> customFlag = v.equals("true", ignoreCase = true)
+                        "evolved" -> evolvedFlag = v.equals("true", ignoreCase = true)
+                        "protected" -> protectedFlag = protectedFlag || v.equals("true", ignoreCase = true)
+                        "locked" -> lockedFlag = v.equals("true", ignoreCase = true)
+                        "version" -> version = v.toIntOrNull()?.coerceAtLeast(1) ?: 1
                     }
                 }
             }
         }
+        if (isCoreProtectedSkill(id)) protectedFlag = true
         if (title == fallbackId) {
             body.lines().firstOrNull { it.startsWith("# ") }?.let {
                 title = it.removePrefix("# ").trim()
@@ -206,12 +345,39 @@ class SkillRegistryManager(
                 triggers = triggers,
                 sourceUrl = source,
                 isCustomImported = customFlag,
+                isEvolved = evolvedFlag,
+                isCoreProtected = protectedFlag,
+                isUserLocked = lockedFlag,
+                version = version,
             ),
             markdownBody = body,
         )
     }
 
     companion object {
+        val CORE_PROTECTED_SKILL_IDS = setOf(
+            "security-audit",
+            "cloudflare-security-audit",
+            "codeql-owasp-audit",
+            "self-upgrade",
+        )
+
+        private val BUNDLED_ASSET_SKILL_IDS = listOf(
+            "ui-ux-pro-max",
+            "stitch-design-md",
+            "cloudflare-security-audit",
+            "codeql-owasp-audit",
+            "python-mypy-black-sqlalchemy",
+            "polyglot-language-selector",
+            "systems-cpp-rust-go",
+            "jvm-java-kotlin-compose",
+            "web-ts-react-vercel-supabase",
+            "technical-seo-llms-txt",
+            "ecc-superpowers-harness",
+            "devops-system-design-primer",
+            "self-upgrade",
+        )
+
         private val BUILT_IN_SKILLS: List<CodingSkillDocument> = listOf(
             CodingSkillDocument(
                 metadata = SkillMetadata(

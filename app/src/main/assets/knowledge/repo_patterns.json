@@ -1,0 +1,126 @@
+[
+  {
+    "id": "pattern_ui_ux_pro_max",
+    "sourceRepo": "nextlevelbuilder/ui-ux-pro-max-skill",
+    "category": "UI/UX & Design Systems",
+    "title": "UI/UX Pro Max Design Intelligence & Anti-Pattern Gate",
+    "summary": "BM25-indexed design system rules covering typography pairing, contrast ratios (>=4.5:1), >=48dp touch targets, loading/empty/error states, and avoiding generic purple-gradient card slop.",
+    "checklist": [
+      "Enforce >= 48dp touch targets and WindowInsets safe areas",
+      "Pair expressive display typography with clean mono/body scale",
+      "Keep surface hierarchy intentional without clutter or dead buttons",
+      "Validate contrast and dark-mode semantic tokens"
+    ],
+    "keywords": ["ui", "ux", "design", "compose", "css", "tailwind", "palette", "font", "accessibility", "layout"]
+  },
+  {
+    "id": "pattern_stitch_design_md",
+    "sourceRepo": "google-labs-code/stitch-skills",
+    "category": "UI/UX & Design Systems",
+    "title": "Google Labs Stitch DESIGN.md & SITE.md Loop",
+    "summary": "Synthesize DESIGN.md & SITE.md tokens first, implement clean modular React/Compose components, and run iterative visual/DOM taste-design verification.",
+    "checklist": [
+      "Document color tokens, spacing grid & elevation before coding views",
+      "Use clean component props and state hoisting",
+      "Verify rendered localhost UI cleanly via BrowserAgentController"
+    ],
+    "keywords": ["stitch", "design.md", "site.md", "react", "component", "theme", "ui", "frontend"]
+  },
+  {
+    "id": "pattern_cloudflare_5phase_audit",
+    "sourceRepo": "cloudflare/security-audit-skill",
+    "category": "Security & Auditing",
+    "title": "Cloudflare 5-Phase Security & Language Audit",
+    "summary": "Strict evidence-based auditing pipeline: (1) Reconnaissance -> (2) Coverage-led hunting -> (3) Candidate validation -> (4) Independent verification -> (5) Machine-readable file:line findings.",
+    "checklist": [
+      "Map attack surface & entry points before scanning sinks",
+      "Verify every suspect sink has untrusted source reachability",
+      "Suppress false positives in comments/tests/redacted helpers",
+      "Emit CWE ID, severity, file:line snippet, and exact fix"
+    ],
+    "keywords": ["security", "audit", "vulnerability", "cwe", "owasp", "codeql", "semgrep", "secret", "injection", "xss", "ssrf"]
+  },
+  {
+    "id": "pattern_codeql_owasp_defenses",
+    "sourceRepo": "github/codeql + OWASP/CheatSheetSeries + andrew/semgrep-codeql",
+    "category": "Security & Auditing",
+    "title": "CodeQL / Semgrep / OWASP Universal Rules",
+    "summary": "Cross-language source-to-sink defenses against hardcoded secrets, SQL injection, command injection, SSRF, XSS, weak crypto, path traversal & unsafe deserialization.",
+    "checklist": [
+      "Use parameterized SQL/ORM queries everywhere",
+      "Canonicalize filesystem paths against sandbox root",
+      "Block RFC1918/link-local metadata IPs (169.254.169.254) on outbound HTTP",
+      "Use PBKDF2/Argon2 + AES-GCM (never MD5/SHA1/ECB)"
+    ],
+    "keywords": ["sql", "injection", "ssrf", "crypto", "aes", "pbkdf2", "traversal", "security", "owasp", "codeql", "semgrep"]
+  },
+  {
+    "id": "pattern_vercel_supabase_fullstack",
+    "sourceRepo": "vercel-labs/agent-skills + supabase/agent-skills + AgriciDaniel/claude-seo",
+    "category": "Full-Stack Web & SEO",
+    "title": "Vercel + Supabase + Technical SEO Architecture",
+    "summary": "Parallel async fetching, React/Next.js caching boundaries, PostgreSQL RLS policies & indexes, plus JSON-LD Schema, canonical URLs, and /llms.txt agent readiness.",
+    "checklist": [
+      "Use Promise.all to avoid sequential waterfall fetches",
+      "Enable PostgreSQL RLS policies on every user table",
+      "Emit valid JSON-LD metadata & /llms.txt for web agents",
+      "Never leak service_role secrets into browser bundles"
+    ],
+    "keywords": ["vercel", "next", "react", "supabase", "postgres", "rls", "seo", "llms.txt", "json-ld", "vite", "tailwind"]
+  },
+  {
+    "id": "pattern_python_quality_stack",
+    "sourceRepo": "fastapi/full-stack-fastapi-template + psf/black + python/mypy + fastapi/sqlmodel + sqlalchemy/sqlalchemy",
+    "category": "Python & Backend",
+    "title": "FastAPI + Black + Mypy + SQLModel/SQLAlchemy Stack",
+    "summary": "Strictly typed async Python APIs separating DB table schemas from API responses, enforcing parameterized SQL queries, pytest coverage, and deterministic Black formatting.",
+    "checklist": [
+      "Add PEP 484 type annotations verified by mypy",
+      "Never interpolate strings into sqlalchemy.text()",
+      "Avoid bare except:, pickle.loads(), and shell=True",
+      "Verify endpoints via pytest + /health check"
+    ],
+    "keywords": ["python", "fastapi", "mypy", "black", "sqlmodel", "sqlalchemy", "django", "pytest", "pip", "venv"]
+  },
+  {
+    "id": "pattern_ai_harness_ecc_superpowers",
+    "sourceRepo": "affaan-m/ECC + obra/superpowers + bmad-code-org/bmad-method + thedotmack/claude-mem + mem0ai/mem0 + topoteretes/cognee",
+    "category": "Autonomous Agent Harness",
+    "title": "ECC + Superpowers + 3-Layer Memory Graph Loop",
+    "summary": "Unified coding harness: explore memory & files -> TaskPlan spec -> TDD failing repro -> exact patch -> independent build/test/browser verify -> persist Cognee L3 graph fix.",
+    "checklist": [
+      "Query PersistentMemoryEngine (L1/L2/L3) before diagnosing bugs",
+      "Create pre-edit snapshots before applying exact patches",
+      "Verify output with compiler/tests/localhost DOM checks",
+      "Record verified Bug -> FIXED_BY -> File edges into Knowledge Graph"
+    ],
+    "keywords": ["agent", "ecc", "superpowers", "bmad", "memory", "graph", "tdd", "plan", "refactor", "debug"]
+  },
+  {
+    "id": "pattern_android_mvvm_compose",
+    "sourceRepo": "androiddevnotes/awesome-jetpack-compose-android-apps + amitshekhariitbhu/MVVM-Architecture-Android + skydoves/Pokedex + yogeshpaliyal/android-resources",
+    "category": "Android & Mobile",
+    "title": "Clean Android MVVM, Compose, Coroutines & R8 Stability",
+    "summary": "Unidirectional UI state via sealed UiState + StateFlow, Dispatchers.IO isolation, stable LazyColumn keys, Edge-to-Edge WindowInsets, and R8 @Keep preservation.",
+    "checklist": [
+      "Dispatch disk, SQLite, and OkHttp work off the Main thread",
+      "Replace !! and GlobalScope with safe structured concurrency",
+      "Keep ViewModel StateFlows immutable and lifecycle-collected",
+      "Annotate Firestore/serialization models with @Keep"
+    ],
+    "keywords": ["android", "kotlin", "compose", "mvvm", "room", "hilt", "coroutines", "flow", "viewmodel", "gradle", "r8"]
+  },
+  {
+    "id": "pattern_systems_termux_primer",
+    "sourceRepo": "codecrafters-io/build-your-own-x + donnemartin/system-design-primer + bregman-arie/devops-exercises + rishabhrpg/puppeteer-on-termux",
+    "category": "Systems & Termux",
+    "title": "Systems Internals, Distributed Design & ARM64 Termux",
+    "summary": "First-principles systems design, caching/sharding trade-offs, POSIX socket diagnostics, QEMU hostfwd bounds, and ARM64 headless Chromium/code-server execution.",
+    "checklist": [
+      "Verify loopback ports via ServerSocket/ss before binding",
+      "Use ARM64-safe Chromium flags (--no-sandbox --disable-gpu)",
+      "Bound RAM/vCPU caches explicitly on mobile/container hosts"
+    ],
+    "keywords": ["systems", "c", "cpp", "rust", "go", "termux", "qemu", "docker", "linux", "chromium", "puppeteer", "architecture"]
+  }
+]
