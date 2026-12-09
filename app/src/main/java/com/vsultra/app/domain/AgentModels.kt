@@ -96,6 +96,30 @@ data class AgentPerformanceMetrics(
 )
 
 @Serializable
+enum class VerificationStatus {
+    UNVERIFIED,
+    SCHEMA_VALIDATED,
+    TESTS_PASSED,
+    TESTS_FAILED,
+}
+
+@Serializable
+data class ExternalKnowledgeProposal(
+    val proposalId: String,
+    val sourceUrl: String,
+    val repository: String,
+    val retrievalTimestampMs: Long = System.currentTimeMillis(),
+    val provenance: String = "UNTRUSTED_EXTERNAL_REFERENCE",
+    val topicTitle: String,
+    val redactedRules: List<String>,
+    val triggers: List<String>,
+    val verificationCommand: String,
+    val securityCritical: Boolean = false,
+    val rejectedInjectionCount: Int = 0,
+    val approvedByHuman: Boolean = false,
+)
+
+@Serializable
 data class SkillEvolutionSnapshot(
     val id: String,
     val skillId: String,
@@ -111,6 +135,8 @@ data class SkillEvolutionSnapshot(
     val appliedByEngine: String = "SHARED",
     val timestampMs: Long = System.currentTimeMillis(),
     val rolledBack: Boolean = false,
+    val verificationStatus: VerificationStatus = VerificationStatus.UNVERIFIED,
+    val testsExecuted: Boolean = false,
 )
 
 @Serializable

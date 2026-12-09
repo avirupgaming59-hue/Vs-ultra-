@@ -8,6 +8,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.PowerManager
 import com.vsultra.app.core.agent.AgentPerformanceTracker
 import com.vsultra.app.core.agent.AutonomousCodingAgent
 import com.vsultra.app.core.agent.PersistentMemoryEngine
@@ -61,17 +63,43 @@ class KnowledgeRefreshScheduler(
             ?: return false
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }.getOrDefault(false)
+
+    fun isOnUnmeteredNetwork(): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }.getOrDefault(false)
+
+    fun isDeviceIdle(): Boolean = runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm.isDeviceIdleMode || !pm.isInteractive
+        } else {
+            @Suppress("DEPRECATION")
+            !pm.isScreenOn
+        }
     }.getOrDefault(false)
 
     suspend fun runScheduledRefreshIfEligible(
         requireWifi: Boolean = true,
+        requireIdle: Boolean = false,
         maxRepos: Int = 15,
     ): BrainSyncOutcome? = withContext(Dispatchers.IO) {
         if (requireWifi && !isOnUnmeteredWifi()) {
             autonomousAgent?.recordBackgroundSyncNote(
-                "Background knowledge sync deferred: waiting for unmetered Wi-Fi + idle.",
+                "Background knowledge sync deferred: waiting for unmetered Wi-Fi.",
+            )
+            return@withContext null
+        }
+        if (requireIdle && !isDeviceIdle()) {
+            autonomousAgent?.recordBackgroundSyncNote(
+                "Background knowledge sync deferred: waiting for device idle.",
             )
             return@withContext null
         }

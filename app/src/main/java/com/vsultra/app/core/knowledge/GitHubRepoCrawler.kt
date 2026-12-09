@@ -1,6 +1,7 @@
 package com.vsultra.app.core.knowledge
 
 import com.vsultra.app.core.github.GitHubService
+import com.vsultra.app.core.runtime.CommandSafetyValidator
 import com.vsultra.app.domain.SeedRepoEntry
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -8,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,12 +37,58 @@ class GitHubRepoCrawler(
     private val gitHubService: GitHubService? = null,
     private val apiBaseUrl: String = "https://api.github.com",
     private val rawBaseUrl: String = "https://raw.githubusercontent.com",
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build(),
 ) {
+    private val httpClient: OkHttpClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val apiHost: String by lazy {
+        runCatching { URI(apiBaseUrl).host?.lowercase().orEmpty() }.getOrDefault("api.github.com")
+    }
+
+    private fun executeWithSafeRedirects(
+        initialUrl: String,
+        token: String,
+        allowAuth: Boolean,
+        acceptHeader: String? = null,
+        ifNoneMatch: String = "",
+        maxRedirects: Int = 5,
+    ): Response {
+        var currentUri = URI(initialUrl)
+        repeat(maxRedirects + 1) { hop ->
+            val currentHost = currentUri.host?.lowercase().orEmpty()
+            val sendAuth = allowAuth && token.isNotBlank() && currentHost == apiHost
+            val req = Request.Builder()
+                .url(currentUri.toString())
+                .header("User-Agent", "VS-Shell-Android/1.0")
+                .apply {
+                    if (!acceptHeader.isNullOrBlank()) header("Accept", acceptHeader)
+                    if (sendAuth) header("Authorization", "Bearer $token")
+                    if (ifNoneMatch.isNotBlank() && hop == 0) header("If-None-Match", ifNoneMatch)
+                }
+                .get()
+                .build()
+            val resp = httpClient.newCall(req).execute()
+            if (resp.code in setOf(301, 302, 303, 307, 308)) {
+                val loc = resp.header("Location")?.trim().orEmpty()
+                resp.close()
+                if (loc.isBlank() || hop >= maxRedirects) {
+                    throw IllegalStateException("Redirect failed or exceeded max hops ($maxRedirects)")
+                }
+                currentUri = currentUri.resolve(loc)
+            } else {
+                return resp
+            }
+        }
+        throw IllegalStateException("Too many redirects")
+    }
     fun parseGitHubOwnerAndRepo(urlOrSlug: String): Pair<String, String>? {
         val clean = urlOrSlug.trim().removeSuffix(".git").trimEnd('/')
         if (clean.startsWith("http://") || clean.startsWith("https://")) {
@@ -59,22 +107,13 @@ class GitHubRepoCrawler(
         cachedEtag: String = entry.etag,
         maxSkillFilesPerRepo: Int = 6,
     ): Result<CrawledRepoBundle> = withContext(Dispatchers.IO) {
-        runCatching {
+        val rawResult = runCatching {
             val owner = entry.owner.trim()
             val repo = entry.repo.trim()
             val token = gitHubService?.getStoredToken()?.trim().orEmpty()
 
             val metaUrl = "${apiBaseUrl.trimEnd('/')}/repos/$owner/$repo"
-            val metaReq = Request.Builder()
-                .url(metaUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "VS-Shell-Android/1.0")
-                .apply {
-                    if (token.isNotBlank()) header("Authorization", "Bearer $token")
-                    if (cachedEtag.isNotBlank()) header("If-None-Match", cachedEtag)
-                }
-                .get()
-                .build()
+
 
             var stars = entry.stars
             var defaultBranch = entry.defaultBranch.ifBlank { "main" }
@@ -82,7 +121,13 @@ class GitHubRepoCrawler(
             var newEtag = cachedEtag
             val topics = mutableListOf<String>()
 
-            httpClient.newCall(metaReq).execute().use { resp ->
+            executeWithSafeRedirects(
+                initialUrl = metaUrl,
+                token = token,
+                allowAuth = true,
+                acceptHeader = "application/vnd.github+json",
+                ifNoneMatch = cachedEtag,
+            ).use { resp ->
                 val remaining = resp.header("X-RateLimit-Remaining")?.toIntOrNull()
                 if (resp.code == 304) {
                     return@runCatching CrawledRepoBundle(
@@ -174,6 +219,11 @@ class GitHubRepoCrawler(
                 linkedUpstreamRepos = linkedRepos,
             )
         }
+        rawResult.recoverCatching { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            val safeMsg = CommandSafetyValidator.redactSecrets(err.message ?: "Crawl failed")
+            throw IllegalStateException(safeMsg)
+        }
     }
 
     private fun fetchRepoTreePaths(
@@ -183,16 +233,13 @@ class GitHubRepoCrawler(
         token: String,
     ): List<String> {
         val treeUrl = "${apiBaseUrl.trimEnd('/')}/repos/$owner/$repo/git/trees/$branch?recursive=1"
-        val req = Request.Builder()
-            .url(treeUrl)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "VS-Shell-Android/1.0")
-            .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
-            .get()
-            .build()
-
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            executeWithSafeRedirects(
+                initialUrl = treeUrl,
+                token = token,
+                allowAuth = true,
+                acceptHeader = "application/vnd.github+json",
+            ).use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("tree") ?: return emptyList()
                 buildList {
@@ -212,17 +259,15 @@ class GitHubRepoCrawler(
         repo: String,
         branch: String,
         relativePath: String,
-        token: String,
     ): String? {
         val url = "${rawBaseUrl.trimEnd('/')}/$owner/$repo/$branch/$relativePath"
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "VS-Shell-Android/1.0")
-            .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
-            .get()
-            .build()
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            // Never attach GitHub Authorization headers to public raw.githubusercontent.com requests
+            executeWithSafeRedirects(
+                initialUrl = url,
+                token = "",
+                allowAuth = false,
+            ).use { resp ->
                 if (resp.isSuccessful) resp.body?.string()?.takeIf { it.isNotBlank() } else null
             }
         }.getOrNull()

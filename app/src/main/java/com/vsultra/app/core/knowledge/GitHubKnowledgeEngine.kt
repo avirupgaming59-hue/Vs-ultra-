@@ -1,5 +1,6 @@
 package com.vsultra.app.core.knowledge
 
+import com.vsultra.app.core.runtime.CommandSafetyValidator
 import com.vsultra.app.core.storage.InternalStorageManager
 import com.vsultra.app.domain.CodeAuditReport
 import com.vsultra.app.domain.EnvironmentScope
@@ -7,7 +8,9 @@ import com.vsultra.app.domain.LanguageComparisonReport
 import com.vsultra.app.domain.RepoIngestionState
 import com.vsultra.app.domain.RepoKnowledgeCategory
 import com.vsultra.app.domain.SeedRepoEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -35,27 +38,48 @@ class GitHubKnowledgeEngine(
         var syncedLive = 0
         var cached304 = 0
         var offlineFallback = 0
+        val failedRepos = mutableListOf<String>()
 
-        for (entry in targets) {
-            brainStore.upsertRepoEntry(entry.copy(state = RepoIngestionState.FETCHING))
-            val res = crawler.crawlRepository(entry, cachedEtag = etags[entry.url].orEmpty())
-            res.onSuccess { bundle ->
-                if (bundle.newEtag.isNotBlank()) etags[entry.url] = bundle.newEtag
-                distiller.distillAndPersist(bundle)
-                if (bundle.notModified304) cached304++ else syncedLive++
-            }.onFailure { err ->
-                offlineFallback++
-                brainStore.upsertRepoEntry(
-                    entry.copy(
-                        state = RepoIngestionState.ERROR_USING_DISTILLED,
-                        lastSyncNote = "Using pre-distilled offline cache (${err.message?.take(60) ?: "offline"})",
-                    ),
-                )
+        try {
+            for (entry in targets) {
+                try {
+                    brainStore.upsertRepoEntry(entry.copy(state = RepoIngestionState.FETCHING))
+                    val res = crawlWithRetry(entry, cachedEtag = etags[entry.url].orEmpty())
+                    res.onSuccess { bundle ->
+                        if (bundle.newEtag.isNotBlank()) etags[entry.url] = bundle.newEtag
+                        distiller.distillAndPersist(bundle)
+                        if (bundle.notModified304) cached304++ else syncedLive++
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        offlineFallback++
+                        failedRepos += "${entry.owner}/${entry.repo}"
+                        val safeErr = CommandSafetyValidator.redactSecrets(err.message ?: "offline").take(60)
+                        brainStore.upsertRepoEntry(
+                            entry.copy(
+                                state = RepoIngestionState.ERROR_USING_DISTILLED,
+                                lastSyncNote = "Using pre-distilled offline cache ($safeErr)",
+                            ),
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    offlineFallback++
+                    failedRepos += "${entry.owner}/${entry.repo}"
+                    val safeErr = CommandSafetyValidator.redactSecrets(t.message ?: "sync error").take(60)
+                    brainStore.upsertRepoEntry(
+                        entry.copy(
+                            state = RepoIngestionState.ERROR_USING_DISTILLED,
+                            lastSyncNote = "Partial sync failure ($safeErr)",
+                        ),
+                    )
+                }
             }
+        } finally {
+            runCatching { brainStore.saveEtagCache(etags) }
+            brainStore.setSyncing(false)
         }
 
-        brainStore.saveEtagCache(etags)
-        brainStore.setSyncing(false)
         val status = brainStore.publishStatusSnapshot(
             "Sync finished: $syncedLive live, $cached304 cached (304), $offlineFallback offline fallback [Parity ${brainStore.getCurrentParityHash()}]",
         )
@@ -64,7 +88,30 @@ class GitHubKnowledgeEngine(
             cachedNotModified = cached304,
             fallbackCount = offlineFallback,
             parityHash = status.onlineOfflineParityHash,
+            failedRepos = failedRepos.toList(),
         )
+    }
+
+    private suspend fun crawlWithRetry(
+        entry: SeedRepoEntry,
+        cachedEtag: String,
+        maxAttempts: Int = 3,
+    ): Result<CrawledRepoBundle> {
+        var lastResult: Result<CrawledRepoBundle> = Result.failure(IllegalStateException("Not attempted"))
+        var backoffMs = 250L
+        repeat(maxAttempts) { attempt ->
+            val res = crawler.crawlRepository(entry, cachedEtag = cachedEtag)
+            if (res.isSuccess) return res
+            val err = res.exceptionOrNull()
+            if (err is CancellationException) throw err
+            lastResult = res
+            val msg = err?.message.orEmpty()
+            val nonRetryable = msg.contains("HTTP 404") || msg.contains("HTTP 403") || msg.contains("HTTP 401")
+            if (nonRetryable || attempt == maxAttempts - 1) return res
+            delay(backoffMs)
+            backoffMs *= 3L
+        }
+        return lastResult
     }
 
     suspend fun ingestCustomRepository(rawGithubUrl: String): Result<SeedRepoEntry> = withContext(Dispatchers.IO) {
@@ -90,12 +137,14 @@ class GitHubKnowledgeEngine(
         )
         brainStore.upsertRepoEntry(seed.copy(state = RepoIngestionState.FETCHING))
         val etags = brainStore.readEtagCache()
-        val crawled = crawler.crawlRepository(seed, cachedEtag = etags[canonicalUrl].orEmpty())
+        val crawled = crawlWithRetry(seed, cachedEtag = etags[canonicalUrl].orEmpty())
             .getOrElse { err ->
+                if (err is CancellationException) throw err
+                val safeErr = CommandSafetyValidator.redactSecrets(err.message ?: "network unavailable").take(70)
                 val savedFallback = seed.copy(
                     state = RepoIngestionState.ERROR_USING_DISTILLED,
                     lastSyncedAt = System.currentTimeMillis(),
-                    lastSyncNote = "Registered offline (${err.message?.take(70) ?: "network unavailable"})",
+                    lastSyncNote = "Registered offline ($safeErr)",
                 )
                 brainStore.upsertRepoEntry(savedFallback)
                 brainStore.publishStatusSnapshot()
@@ -137,4 +186,5 @@ data class BrainSyncOutcome(
     val cachedNotModified: Int,
     val fallbackCount: Int,
     val parityHash: String,
+    val failedRepos: List<String> = emptyList(),
 )

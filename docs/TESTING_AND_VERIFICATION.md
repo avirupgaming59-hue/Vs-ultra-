@@ -1,20 +1,19 @@
 # Testing & Verification Strategy
 
-## Automated Unit Tests (`tests/*.test.ts`)
-Executed via `npx --yes tsx --test tests/*.test.ts`:
-- `diffEngine.test.ts`: Unified & side-by-side line diff accuracy and counters.
-- `promptVariables.test.ts`: `{{variable}}` extraction, deduplication, substitution, and missing-variable checks.
-- `bridgeProtocol.test.ts`: Protocol version validation, payload size bounds, action sanitization, and trusted origin checks.
-- `ansiParser.test.ts`: SGR color/bold/dim/reset parsing and escape stripping.
-- `safetyAndDiagnosis.test.ts`: AI & user command safety classification, token redaction, and 20-category error diagnostics.
+## Android Gradle Build & CI (`.github/workflows/android-ci.yml`)
+- **JDK**: 17 (Temurin)
+- **Android SDK**: `compileSdk = 36`, `minSdk = 26`, `targetSdk = 36`, AGP `9.1.1`, Kotlin `2.2.10`, Gradle `9.3.1`
+- **Commands**:
+  - `./gradlew tasks --all` (Gradle configuration validation)
+  - `./gradlew assembleDebug` (Kotlin compilation & APK packaging)
+  - `./gradlew testDebugUnitTest` (JUnit 4 + Robolectric 4.16.1 + Compose UI tests)
+  - `./gradlew lintDebug` (Android Lint)
 
-## Build & Static Typecheck
-- `npm run lint` (`tsc --noEmit`)
-- `npm run build` (`vite build`)
+## Key JVM / Robolectric Test Suites (`app/src/test/java/com/vsultra/app/`)
+- `SelfEvolutionAndParityTest.kt`: Core skill protection, `VerificationStatus` (`SCHEMA_VALIDATED`, `TESTS_PASSED`, `TESTS_FAILED`), external knowledge prompt-injection & human-review gating, real mock-HTTP `GitHubKnowledgeEngine` + `KnowledgeRefreshScheduler` ETag `304` caching & partial failure isolation, terminal `requiresConfirmation` enforcement, bidirectional sync deletion tombstones, and `OfficialVsCodeInstaller` URI/host checks.
+- `OfficialVsCodeLaunchTest.kt`: Official VS Code installer download/extraction, Tar-Slip blocking, and workbench launch verification.
+- `VsUltraCoreTests.kt`: Path traversal blocking, bidirectional sync, Spring checkpoint recovery, loopback HTTP server, `CommandSafetyValidator`, and Owner security / separated backups.
+- `GitHubKnowledgeEngineTest.kt`, `AutonomousCodingAgentTest.kt`, `MultiProviderAiRouterTest.kt`, `MainActivityNavigationTest.kt`, `VsCodeWorkspaceHubTest.kt`.
 
-## Live Browser E2E Verification
-Verified against running Express + Vite server on `http://127.0.0.1:3000` using Playwright headless Chromium (`playwright-cli`), checking console errors, failed network requests, interactive UI flows, desktop (`1280x800`) and mobile (`390x844`) responsive screenshots, and reload persistence.
-
-## Known Environment Blockers
-- **Android APK / Gradle**: `ANDROID_HOME` is unset and no Android SDK or Gradle workspace exists on disk in this web-rewritten container.
-- **GitHub Remote OAuth / Push**: No `.git` origin remote or GitHub OAuth token is provisioned in the container.
+## Portable Offline Robolectric Configuration
+`app/build.gradle.kts` does not hardcode `/home/appuser/.m2/repository`. To run Robolectric offline in air-gapped environments, pass `-Probolectric.offline=true -Probolectric.dependency.dir=<dir>` (or `ROBOLECTRIC_OFFLINE=true` and `ROBOLECTRIC_DEPENDENCY_DIR`).

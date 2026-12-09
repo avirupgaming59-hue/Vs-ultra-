@@ -15,6 +15,8 @@ object CommandSafetyValidator {
         Regex(""":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"""),
         Regex(""">\s*/dev/sd[a-z]"""),
         Regex("""chmod\s+-R\s+777\s+/\s*$"""),
+        Regex("""(curl|wget)\s+.*\|\s*(sh|bash)\b"""),
+        Regex("""\bshutdown\b|\breboot\b"""),
     )
 
     private val confirmationPatterns = listOf(
@@ -33,6 +35,10 @@ object CommandSafetyValidator {
         Regex("""(ghp_[A-Za-z0-9]{20,})"""),
         Regex("""(github_pat_[A-Za-z0-9_]{20,})"""),
         Regex("""(AIza[0-9A-Za-z\-_]{25,})"""),
+        Regex("""(AKIA[0-9A-Z]{16})"""),
+        Regex("""(sk-[A-Za-z0-9\-_]{20,})"""),
+        Regex("""(Bearer\s+[A-Za-z0-9._\-]{16,})"""),
+        Regex("""(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)"""),
         Regex("""((?i)(password|secret|token|security_code|api_key)\s*[=:]\s*['"]?)[^\s'"]+"""),
     )
 
@@ -65,7 +71,7 @@ object CommandSafetyValidator {
     fun redactSecrets(input: String): String {
         var out = input
         secretRedactionRegex.forEachIndexed { index, regex ->
-            out = if (index < 3) {
+            out = if (index < 7) {
                 regex.replace(out, "[REDACTED_TOKEN]")
             } else {
                 regex.replace(out) { match -> "${match.groupValues[1]}[REDACTED]" }

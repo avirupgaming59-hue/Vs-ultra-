@@ -45,14 +45,22 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        unitTests.all {
-            it.systemProperty("user.home", "/home/appuser")
-            it.systemProperty("maven.repo.local", "/home/appuser/.m2/repository")
-            it.systemProperty("robolectric.offline", "true")
-            it.systemProperty(
-                "robolectric.dependency.dir",
-                "/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7",
-            )
+        unitTests.all { test ->
+            val offlineProp = providers.gradleProperty("robolectric.offline").orNull
+                ?: System.getenv("ROBOLECTRIC_OFFLINE")
+            if (offlineProp.equals("true", ignoreCase = true)) {
+                test.systemProperty("robolectric.offline", "true")
+                val depDir = providers.gradleProperty("robolectric.dependency.dir").orNull
+                    ?: System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")
+                if (!depDir.isNullOrBlank() && file(depDir).exists()) {
+                    test.systemProperty("robolectric.dependency.dir", depDir)
+                }
+                val localM2 = providers.gradleProperty("maven.repo.local").orNull
+                    ?: System.getenv("MAVEN_REPO_LOCAL")
+                if (!localM2.isNullOrBlank() && file(localM2).exists()) {
+                    test.systemProperty("maven.repo.local", localM2)
+                }
+            }
         }
     }
 }
