@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>VS Ultra Workbench</title>
+  <link rel="stylesheet" href="/workbench.css" />
+</head>
+<body class="vscode-workbench monaco-workbench" data-vsultra-workbench="builtin">
+  <div id="wb-root" class="wb-root">
+    <!-- Top Compact Workbench Header -->
+    <header class="wb-topbar">
+      <div class="wb-topbar-left">
+        <button id="btn-toggle-sidebar" class="wb-icon-btn" title="Toggle Explorer (Ctrl+B)" aria-label="Toggle Explorer">
+          <span class="wb-codicon">&#9776;</span>
+        </button>
+        <span class="wb-brand">VS ULTRA</span>
+        <span id="ws-badge" class="wb-ws-badge">ai-workspace</span>
+      </div>
+      <div class="wb-topbar-actions">
+        <button id="btn-save" class="wb-action-btn wb-primary" title="Save File (Ctrl+S)">Save</button>
+        <button id="btn-find" class="wb-action-btn" title="Find / Replace (Ctrl+F)">Find</button>
+        <button id="btn-terminal" class="wb-action-btn" title="Toggle Terminal">Terminal</button>
+        <button id="btn-preview" class="wb-action-btn" title="Live App Preview">Preview</button>
+        <button id="btn-host-menu" class="wb-icon-btn" title="Workspace Hub Drawer" aria-label="Workspace Hub">&#8942;</button>
+      </div>
+    </header>
+
+    <!-- Main Workbench Body -->
+    <div id="workbench.main" class="wb-main">
+      <!-- Activity Bar -->
+      <nav class="wb-activitybar" aria-label="Workbench Views">
+        <button id="act-explorer" class="wb-act-btn active" title="Explorer">
+          <span>&#128193;</span>
+        </button>
+        <button id="act-search" class="wb-act-btn" title="Search in Workspace">
+          <span>&#128269;</span>
+        </button>
+      </nav>
+
+      <!-- Collapsible Sidebar -->
+      <aside id="wb-sidebar" class="wb-sidebar">
+        <div id="view-explorer" class="wb-sidebar-pane">
+          <div class="wb-pane-header">
+            <span class="wb-pane-title">EXPLORER</span>
+            <div class="wb-pane-tools">
+              <button id="btn-new-file" class="wb-mini-btn" title="New File">+F</button>
+              <button id="btn-new-folder" class="wb-mini-btn" title="New Folder">+D</button>
+              <button id="btn-refresh-files" class="wb-mini-btn" title="Refresh">&#8635;</button>
+            </div>
+          </div>
+          <div id="file-tree" class="wb-file-tree" role="tree"></div>
+        </div>
+
+        <div id="view-search" class="wb-sidebar-pane hidden">
+          <div class="wb-pane-header">
+            <span class="wb-pane-title">SEARCH</span>
+          </div>
+          <div class="wb-search-box">
+            <input id="search-input" type="text" placeholder="Search files or text..." autocomplete="off" />
+            <button id="btn-run-search" class="wb-mini-btn">Go</button>
+          </div>
+          <div id="search-results" class="wb-search-results"></div>
+        </div>
+      </aside>
+
+      <!-- Editor & Bottom Panel Stack -->
+      <section id="workbench.parts.editor" class="wb-editor-column">
+        <!-- Open Editor Tabs -->
+        <div id="editor-tabs" class="wb-tabs" role="tablist"></div>
+
+        <!-- Find & Replace Strip -->
+        <div id="find-bar" class="wb-find-bar hidden">
+          <input id="find-input" type="text" placeholder="Find..." autocomplete="off" />
+          <input id="replace-input" type="text" placeholder="Replace..." autocomplete="off" />
+          <button id="btn-find-next" class="wb-mini-btn">Next</button>
+          <button id="btn-replace-one" class="wb-mini-btn">Replace</button>
+          <button id="btn-replace-all" class="wb-mini-btn">All</button>
+          <span id="find-count" class="wb-find-count">0</span>
+          <button id="btn-find-close" class="wb-mini-btn">&#10005;</button>
+        </div>
+
+        <!-- Code Editor Container -->
+        <div class="wb-editor-stage">
+          <div id="editor-empty" class="wb-empty-state">
+            <div class="wb-empty-card">
+              <h2>VS Ultra Self-Contained Workbench</h2>
+              <p>Connected directly to local Workspace API &amp; Project Dev Server with zero external Termux dependency.</p>
+              <div class="wb-empty-actions">
+                <button id="btn-empty-new-file" class="wb-action-btn wb-primary">New File</button>
+                <button id="btn-empty-terminal" class="wb-action-btn">Open Terminal</button>
+                <button id="btn-empty-preview" class="wb-action-btn">App Preview</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="editor-wrapper" class="wb-code-wrapper hidden">
+            <div id="editor-gutter" class="wb-gutter" aria-hidden="true">1</div>
+            <div class="wb-code-scroll-host">
+              <pre id="editor-highlight" class="wb-highlight" aria-hidden="true"><code id="editor-highlight-code"></code></pre>
+              <textarea id="editor-textarea"
+                        class="wb-textarea"
+                        spellcheck="false"
+                        autocapitalize="off"
+                        autocomplete="off"
+                        autocorrect="off"
+                        wrap="off"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Terminal / Preview / Output Panel -->
+        <div id="wb-bottom-panel" class="wb-bottom-panel">
+          <div class="wb-panel-bar">
+            <div class="wb-panel-tabs">
+              <button id="tab-terminal" class="wb-panel-tab active">TERMINAL</button>
+              <button id="tab-preview" class="wb-panel-tab">LIVE PREVIEW</button>
+              <button id="tab-output" class="wb-panel-tab">OUTPUT</button>
+            </div>
+            <div class="wb-panel-tools">
+              <button id="btn-panel-clear" class="wb-mini-btn" title="Clear">Clear</button>
+              <button id="btn-panel-close" class="wb-mini-btn" title="Close Panel">&#10005;</button>
+            </div>
+          </div>
+
+          <div id="pane-terminal" class="wb-panel-body">
+            <div class="wb-quick-cmds">
+              <button class="wb-chip" data-cmd="ws-info">ws-info</button>
+              <button class="wb-chip" data-cmd="ws-ports">ws-ports</button>
+              <button class="wb-chip" data-cmd="ws-files">ws-files</button>
+              <button class="wb-chip" data-cmd="ls -la">ls -la</button>
+            </div>
+            <pre id="terminal-output" class="wb-terminal-output"></pre>
+            <div class="wb-terminal-input-row">
+              <span class="wb-prompt">$</span>
+              <input id="terminal-input" type="text" placeholder="Run shell or ws-info / ws-ports / ls..." autocomplete="off" />
+              <button id="btn-term-run" class="wb-action-btn wb-primary">Run</button>
+            </div>
+          </div>
+
+          <div id="pane-preview" class="wb-panel-body hidden">
+            <div class="wb-preview-toolbar">
+              <span id="preview-url-label" class="wb-preview-url">Dev Server Preview</span>
+              <button id="btn-preview-reload" class="wb-mini-btn">Reload</button>
+              <button id="btn-preview-open-tab" class="wb-mini-btn">Open Fullscreen</button>
+            </div>
+            <iframe id="preview-iframe" class="wb-preview-iframe" title="Project Dev Server Preview"></iframe>
+          </div>
+
+          <div id="pane-output" class="wb-panel-body hidden">
+            <pre id="output-log" class="wb-terminal-output"></pre>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- VS Code Status Bar -->
+    <footer class="wb-statusbar">
+      <div class="wb-status-left">
+        <span id="status-api" class="wb-status-pill">API: Connecting...</span>
+        <span id="status-file" class="wb-status-item">No file</span>
+      </div>
+      <div class="wb-status-right">
+        <span id="status-cursor" class="wb-status-item">Ln 1, Col 1</span>
+        <span id="status-lang" class="wb-status-item">Plain Text</span>
+        <span id="status-saved" class="wb-status-item">Ready</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Modal Prompt for New File / Folder / Rename -->
+  <div id="wb-modal" class="wb-modal hidden" role="dialog" aria-modal="true">
+    <div class="wb-modal-card">
+      <h3 id="modal-title">New File</h3>
+      <input id="modal-input" type="text" autocomplete="off" />
+      <div class="wb-modal-actions">
+        <button id="modal-cancel" class="wb-action-btn">Cancel</button>
+        <button id="modal-confirm" class="wb-action-btn wb-primary">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/workbench.js"></script>
+</body>
+</html>

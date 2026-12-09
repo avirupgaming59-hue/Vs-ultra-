@@ -18,6 +18,7 @@ enum class AppTab(val label: String) {
 }
 
 enum class ConnectionMode(val label: String, val subtitle: String) {
+    BUILTIN_WORKBENCH("Built-in VS Code Workbench", "Self-contained in-app Web IDE with local Explorer, Terminal & Preview"),
     DIRECT_CODE_SERVER("Remote / Local code-server", "Connect to remote code-server, OpenVSCode Server, or Termux fallback"),
     GITHUB_CODESPACES("GitHub Codespaces", "Authenticate with GitHub and launch remote Codespace Workbench"),
     VSCODE_DEV("VS Code Web / Tunnel", "Connect to remote vscode.dev or authenticated VS Code Tunnel"),
@@ -25,15 +26,17 @@ enum class ConnectionMode(val label: String, val subtitle: String) {
 }
 
 enum class LocalhostRuntimeKind(val label: String) {
+    BUILTIN_INAPP_WORKBENCH("Built-in In-App Web IDE (Default)"),
     REMOTE_SERVER_PRIMARY("Remote code-server / OpenVSCode (Primary)"),
-    EXTERNAL_TERMUX_CODE_SERVER("Termux code-server (Device Fallback)"),
+    EXTERNAL_TERMUX_CODE_SERVER("Termux code-server (Optional)"),
     BUILTIN_DEV_PREVIEW("Localhost Dev Server (No Workbench)"),
     REMOTE_CLOUD_IDE("Remote Cloud VS Code / Codespaces"),
 }
 
 enum class WorkbenchKind(val label: String) {
+    BUILTIN_INAPP_WORKBENCH("Built-in VS Code Workbench"),
     REMOTE_CODE_SERVER("Remote VS Code / code-server"),
-    TERMUX_CODE_SERVER("Termux code-server Fallback"),
+    TERMUX_CODE_SERVER("Termux code-server (Optional)"),
     VSCODE_TUNNEL_WEB("VS Code Tunnel / vscode.dev"),
     GITHUB_CODESPACES("GitHub Codespaces"),
 }

@@ -314,8 +314,9 @@ private fun VsUltraAppShell(
                                 gitHubUsername = gitHubUser,
                                 onLaunchWorkspace = { profile, overrideUrl ->
                                     val target = overrideUrl?.takeIf { it.isNotBlank() } ?: profile.url
+                                    val isDevPreviewOverride = !overrideUrl.isNullOrBlank() && overrideUrl.contains("/preview/")
                                     val mode = when {
-                                        !overrideUrl.isNullOrBlank() -> WorkspaceHubMode.PORT_PREVIEW
+                                        isDevPreviewOverride -> WorkspaceHubMode.PORT_PREVIEW
                                         profile.workbenchKind == WorkbenchKind.GITHUB_CODESPACES -> WorkspaceHubMode.GITHUB_CODESPACES
                                         profile.workbenchKind == WorkbenchKind.TERMUX_CODE_SERVER -> WorkspaceHubMode.BUILTIN_TERMINAL
                                         else -> WorkspaceHubMode.AI_LOCALHOST
@@ -328,6 +329,7 @@ private fun VsUltraAppShell(
                                             workspaceSlug = profile.workspaceSlug,
                                             title = profile.name,
                                             desktopUserAgent = settings.desktopUserAgentEnabled,
+                                            localHttpReady = profile.workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH || isDevPreviewOverride,
                                         ),
                                     )
                                 },

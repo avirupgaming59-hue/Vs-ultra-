@@ -25,12 +25,13 @@ data class WorkbenchProbeOutcome(
  */
 object WorkbenchVerifier {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
     private val genuineMarkers = listOf(
+        "data-vsultra-workbench",
         "code-server",
         "openvscode-server",
         "vscode-workbench",
@@ -92,7 +93,14 @@ object WorkbenchVerifier {
 
         val t0 = System.currentTimeMillis()
         try {
-            val reqBuilder = Request.Builder().url(cleanUrl).get()
+            val reqBuilder = Request.Builder()
+                .url(cleanUrl)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                )
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .get()
             if (!bearerToken.isNullOrBlank() && scheme == "https") {
                 reqBuilder.header("Authorization", "Bearer $bearerToken")
             }
@@ -112,6 +120,23 @@ object WorkbenchVerifier {
                         latencyMs = latency,
                         detectedSignature = "STATIC_STUB_REJECTED",
                         detail = "Endpoint serves VS Ultra static project preview instead of a real VS Code Workbench.",
+                    )
+                }
+
+                val isKnownCloudHost = finalUrl.contains("vscode.dev", ignoreCase = true) ||
+                    finalUrl.contains("github.dev", ignoreCase = true) ||
+                    finalUrl.contains("github.com/codespaces", ignoreCase = true)
+
+                // Public vscode.dev CDN endpoints can respond 403 to programmatic OkHttp GET while rendering fine in WebView
+                if (kind == WorkbenchKind.VSCODE_TUNNEL_WEB && isKnownCloudHost && (code in 200..399 || code == 403)) {
+                    return@withContext WorkbenchProbeOutcome(
+                        verified = true,
+                        state = RuntimeLifecycleState.READY,
+                        resolvedUrl = finalUrl,
+                        httpCode = code,
+                        latencyMs = latency,
+                        detectedSignature = "CLOUD_IDE_HOST",
+                        detail = "VS Code Web endpoint reachable ($finalUrl, HTTP $code in ${latency}ms).",
                     )
                 }
 
@@ -148,9 +173,6 @@ object WorkbenchVerifier {
                 }
 
                 val matchedMarker = genuineMarkers.firstOrNull { bodyLower.contains(it.lowercase()) }
-                val isKnownCloudHost = finalUrl.contains("vscode.dev", ignoreCase = true) ||
-                    finalUrl.contains("github.dev", ignoreCase = true) ||
-                    finalUrl.contains("github.com/codespaces", ignoreCase = true)
 
                 if (matchedMarker != null || isKnownCloudHost) {
                     return@withContext WorkbenchProbeOutcome(

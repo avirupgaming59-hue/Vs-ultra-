@@ -141,6 +141,13 @@ class WorkspaceApiServer(
                         writeJson(out, 200, "OK", JSONObject().put("saved", saved.relativePath).put("sizeBytes", saved.sizeBytes).toString())
                     }
 
+                    req.method == "POST" && pathOnly == "/api/mkdir" -> {
+                        val bodyJson = JSONObject(req.body)
+                        val rel = bodyJson.getString("path")
+                        val created = storage.createDirectory(environmentScope, workspaceSlug, rel)
+                        writeJson(out, 200, "OK", JSONObject().put("created", created).put("path", rel).toString())
+                    }
+
                     req.method == "POST" && pathOnly == "/api/rename" -> {
                         val bodyJson = JSONObject(req.body)
                         val fromRel = bodyJson.getString("from")

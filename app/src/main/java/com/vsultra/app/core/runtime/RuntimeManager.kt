@@ -58,6 +58,7 @@ class RuntimeManager(
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val devServers = ConcurrentHashMap<Int, EmbeddedHttpServer>()
     private val workspaceApis = ConcurrentHashMap<String, WorkspaceApiServer>()
+    private val workbenchServers = ConcurrentHashMap<String, EmbeddedWorkbenchServer>()
     private val workspaceDevPorts = ConcurrentHashMap<String, Int>()
     private val codeServerProcesses = ConcurrentHashMap<Int, Process>()
     private var gatewayProxy: LocalGatewayProxy? = null
@@ -88,6 +89,7 @@ class RuntimeManager(
         if (port < 1024 || port > 65535 || port in reservedPorts) return false
         if (devServers.containsKey(port)) return false
         if (workspaceApis.values.any { it.port == port }) return false
+        if (workbenchServers.values.any { it.port == port }) return false
         if (gatewayProxy?.port == port) return false
         return try {
             ServerSocket(port).use { true }
@@ -106,6 +108,7 @@ class RuntimeManager(
             scope == EnvironmentScope.INTERNAL_AI -> 9100
             role == RuntimePortRole.WORKSPACE_API -> 9200
             role == RuntimePortRole.GATEWAY_PROXY -> 8900
+            role == RuntimePortRole.WORKBENCH -> 8080
             else -> 8100
         }
         val candidateBase = if (preferredPort in 1024..65535 && preferredPort !in reservedPorts) {
@@ -219,6 +222,68 @@ class RuntimeManager(
             return@withContext bound
         }
         0
+    }
+
+    suspend fun ensureBuiltinWorkbenchServer(
+        workspaceId: String,
+        workspaceSlug: String,
+        scope: EnvironmentScope,
+        preferredPort: Int = 8080,
+    ): Result<EmbeddedWorkbenchServer> = withContext(Dispatchers.IO) {
+        val meta = storage.ensureWorkspaceRegistered(scope, workspaceSlug)
+        val resolvedWsId = workspaceId.ifBlank { meta.workspaceId }
+        val existing = workbenchServers[resolvedWsId]
+        if (existing != null && existing.isRunning()) {
+            return@withContext Result.success(existing)
+        }
+        ensureWorkspaceApi(resolvedWsId, workspaceSlug, scope)
+        ensureGatewayProxy()
+        val workspaceDir = storage.baseDirFor(scope, workspaceSlug)
+        val persistedPort = registry.findPreferredPort(resolvedWsId, RuntimePortRole.WORKBENCH)
+        val candidatePreferred = when {
+            preferredPort in 1024..65535 -> preferredPort
+            persistedPort != null -> persistedPort
+            else -> 8080
+        }
+        val port = scanFreeLocalPort(preferredPort = candidatePreferred, rangeStart = 8080, rangeEnd = 8899)
+        val wb = EmbeddedWorkbenchServer(
+            context = context.applicationContext,
+            port = port,
+            workspaceId = resolvedWsId,
+            workspaceSlug = workspaceSlug,
+            workspaceDirPath = workspaceDir.absolutePath,
+            environmentScope = scope,
+            apiServerLookup = { workspaceApis[resolvedWsId] },
+            devPortLookup = { workspaceDevPorts[resolvedWsId] },
+            scope = runtimeScope,
+        )
+        wb.start().fold(
+            onSuccess = { boundPort ->
+                workbenchServers[resolvedWsId] = wb
+                val health = probeEndpoint("http://127.0.0.1:$boundPort/health")
+                registry.upsert(
+                    RuntimeRegistryEntry(
+                        runtimeId = "rt_wb_$resolvedWsId",
+                        workspaceId = resolvedWsId,
+                        serverId = "workbench_$resolvedWsId",
+                        workspaceSlug = workspaceSlug,
+                        environmentScope = scope,
+                        role = RuntimePortRole.WORKBENCH,
+                        allocatedPort = boundPort,
+                        endpointUrl = "http://127.0.0.1:$boundPort",
+                        state = if (health.first) RuntimeLifecycleState.READY else RuntimeLifecycleState.CRASHED,
+                        lastHealthCode = if (health.first) 200 else 0,
+                        recentLogs = wb.logs.toList(),
+                    ),
+                )
+                refreshStatuses()
+                Result.success(wb)
+            },
+            onFailure = { err ->
+                recordRuntimeError("BuiltinWorkbench", err.message ?: "Failed to bind port $port")
+                Result.failure(err)
+            },
+        )
     }
 
     suspend fun startLocalWorkspaceServer(
@@ -370,6 +435,62 @@ class RuntimeManager(
 
         // Step 4: Verify Genuine VS Code Workbench depending on WorkbenchKind (NEVER confuse Dev Server with Workbench!)
         when (profile.workbenchKind) {
+            WorkbenchKind.BUILTIN_INAPP_WORKBENCH -> {
+                val wbRes = ensureBuiltinWorkbenchServer(
+                    workspaceId = wsId,
+                    workspaceSlug = profile.workspaceSlug,
+                    scope = profile.environmentScope,
+                    preferredPort = 8080,
+                )
+                val wb = wbRes.getOrElse { err ->
+                    logs += "4. Built-in Web Workbench failed to start: ${err.message}"
+                    recordWorkbenchRegistry(wsId, profile, "", RuntimeLifecycleState.CRASHED, 0, err.message, logs)
+                    return@withContext WorkbenchLaunchVerification(
+                        profile = profile.copy(apiPort = apiPort, localhostPort = devPort, runtimeState = RuntimeLifecycleState.CRASHED, lastError = err.message),
+                        state = RuntimeLifecycleState.CRASHED,
+                        workspaceId = wsId,
+                        workspaceDirPath = meta.rootPath,
+                        targetWorkbenchUrl = "",
+                        workbenchVerified = false,
+                        apiPort = apiPort,
+                        apiHealthy = apiHealthy,
+                        devServerPort = devPort,
+                        devServerHealthy = devHealthy,
+                        gatewayPort = gatewayPort,
+                        summaryMessage = "Built-in Web Workbench failed to start: ${err.message}",
+                        remediationSteps = listOf("Retry launch to reallocate a collision-free loopback port."),
+                        diagnosticLogs = logs,
+                    )
+                }
+                val targetUrl = wb.buildLaunchUrl(profile.remoteFolderPath.ifBlank { meta.rootPath })
+                val probe = WorkbenchVerifier.verifyEndpoint(targetUrl, WorkbenchKind.BUILTIN_INAPP_WORKBENCH)
+                logs += "4. Built-in Web Workbench listening on 127.0.0.1:${wb.port} -> ${probe.state.label} (${probe.detectedSignature})"
+                recordWorkbenchRegistry(wsId, profile, targetUrl, RuntimeLifecycleState.READY, probe.httpCode, null, logs)
+                return@withContext WorkbenchLaunchVerification(
+                    profile = profile.copy(
+                        url = targetUrl,
+                        apiPort = apiPort,
+                        localhostPort = devPort,
+                        runtimeState = RuntimeLifecycleState.READY,
+                        isHealthy = true,
+                        lastLatencyMs = probe.latencyMs,
+                        lastError = null,
+                    ),
+                    state = RuntimeLifecycleState.READY,
+                    workspaceId = wsId,
+                    workspaceDirPath = meta.rootPath,
+                    targetWorkbenchUrl = targetUrl,
+                    workbenchVerified = probe.verified,
+                    apiPort = apiPort,
+                    apiHealthy = apiHealthy,
+                    devServerPort = devPort,
+                    devServerHealthy = devHealthy,
+                    gatewayPort = gatewayPort,
+                    summaryMessage = "Built-in Web Workbench READY on http://127.0.0.1:${wb.port} (API :$apiPort, Dev :$devPort).",
+                    diagnosticLogs = logs,
+                )
+            }
+
             WorkbenchKind.GITHUB_CODESPACES -> {
                 val token = gitHubService.getStoredToken()
                 if (token.isBlank()) {
@@ -729,6 +850,9 @@ class RuntimeManager(
 
             trimmed == "ws-ports" -> {
                 val lines = buildString {
+                    workbenchServers.values.forEach {
+                        appendLine("[IDE] :${it.port} -> ${it.workspaceId} (${it.environmentScope.name}) running=${it.isRunning()}")
+                    }
                     devServers.values.forEach {
                         appendLine("[DEV] :${it.port} -> ${it.workspaceSlug} (${it.environmentScope.name}) running=${it.isRunning()}")
                     }
@@ -1197,6 +1321,22 @@ class RuntimeManager(
     private fun refreshStatuses() {
         val merged = mutableMapOf<Int, LocalServerStatus>()
         devServers.forEach { (port, srv) -> merged[port] = buildDevStatus(srv) }
+        workbenchServers.values.forEach { wb ->
+            merged[wb.port] = LocalServerStatus(
+                port = wb.port,
+                workspaceSlug = wb.workspaceSlug,
+                projectId = wb.workspaceId,
+                environmentScope = wb.environmentScope,
+                isRunning = wb.isRunning(),
+                role = RuntimePortRole.WORKBENCH,
+                healthStatus = if (wb.isRunning()) "WORKBENCH_READY" else "STOPPED",
+                lifecycleState = if (wb.isRunning()) RuntimeLifecycleState.READY else RuntimeLifecycleState.UNREACHABLE,
+                url = "http://127.0.0.1:${wb.port}",
+                startedAt = wb.startedAt.get(),
+                requestCount = wb.requestCount.get(),
+                logs = wb.logs.toList(),
+            )
+        }
         workspaceApis.values.forEach { api ->
             merged[api.port] = LocalServerStatus(
                 port = api.port,
@@ -1219,6 +1359,8 @@ class RuntimeManager(
     fun shutdownAll() {
         codeServerProcesses.values.forEach { terminateProcessTree(it) }
         codeServerProcesses.clear()
+        workbenchServers.values.forEach { it.stop() }
+        workbenchServers.clear()
         devServers.values.forEach { it.stop() }
         devServers.clear()
         workspaceApis.values.forEach { it.stop() }

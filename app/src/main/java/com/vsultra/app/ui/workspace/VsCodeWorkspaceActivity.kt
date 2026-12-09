@@ -759,13 +759,33 @@ fun VsCodeWorkspaceHubScreen(
                 },
                 onLaunchAiLocalhost = { preferredPort ->
                     scope.launch {
-                        val session = runtime.startLocalCodeServerWorkspace(
+                        val initialSess = runtime.startLocalCodeServerWorkspace(
                             scope = EnvironmentScope.USER_FACING,
                             workspaceSlug = workspaceSlug,
                             preferredPort = preferredPort,
                             wakeLockEnabled = serviceState.wakeLockHeld,
                             mode = WorkspaceHubMode.AI_LOCALHOST,
                         )
+                        val session = if (initialSess.httpReady) {
+                            initialSess
+                        } else {
+                            val wb = runtime.ensureBuiltinWorkbenchServer(
+                                workspaceId = "ws_${storage.sanitizeSlug(workspaceSlug)}",
+                                workspaceSlug = workspaceSlug,
+                                scope = EnvironmentScope.USER_FACING,
+                                preferredPort = preferredPort,
+                            ).getOrNull()
+                            if (wb != null) {
+                                initialSess.copy(
+                                    port = wb.port,
+                                    workbenchUrl = wb.buildLaunchUrl(initialSess.workspaceDir),
+                                    httpReady = true,
+                                    startupDiagnostics = "Built-in Web Workbench active on 127.0.0.1:${wb.port}",
+                                )
+                            } else {
+                                initialSess
+                            }
+                        }
                         aiLocalhostSession = session
                         fallbackPreviewUrl = session.fallbackPreviewUrl
                         setMode(WorkspaceHubMode.AI_LOCALHOST)

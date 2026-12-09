@@ -96,7 +96,7 @@ fun ProfilesScreen(
     var repoOrCodespaceInput by remember { mutableStateOf("") }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("profiles_lazy_column"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -148,8 +148,11 @@ fun ProfilesScreen(
                     ) {
                         Button(
                             onClick = {
-                                viewModel.launchProfileTruthfully(active) { verification ->
-                                    onLaunchWorkspace(verification.profile, null)
+                                viewModel.launchProfileTruthfully(
+                                    profile = active,
+                                    onAuthRequired = { showGitHubDialog = true },
+                                ) { verification ->
+                                    onLaunchWorkspace(verification.profile, verification.targetWorkbenchUrl)
                                 }
                             },
                             enabled = !isVerifyingLaunch,
@@ -364,8 +367,11 @@ fun ProfilesScreen(
                         Spacer(Modifier.weight(1f))
                         Button(
                             onClick = {
-                                viewModel.launchProfileTruthfully(profile) { verification ->
-                                    onLaunchWorkspace(verification.profile, null)
+                                viewModel.launchProfileTruthfully(
+                                    profile = profile,
+                                    onAuthRequired = { showGitHubDialog = true },
+                                ) { verification ->
+                                    onLaunchWorkspace(verification.profile, verification.targetWorkbenchUrl)
                                 }
                             },
                             enabled = !isVerifyingLaunch,
@@ -409,17 +415,23 @@ fun ProfilesScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = {
-                                viewModel.fetchCodespacesForRepoOrUrl(repoOrCodespaceInput) { directUrl, title ->
-                                    context.startActivity(
-                                        VsCodeWorkspaceActivity.createIntent(
-                                            context = context,
-                                            url = directUrl,
-                                            mode = WorkspaceHubMode.GITHUB_CODESPACES,
-                                            workspaceSlug = active.workspaceSlug,
-                                            title = title,
-                                            desktopUserAgent = viewModel.settings.value.desktopUserAgentEnabled,
-                                        ),
-                                    )
+                                val trimmed = repoOrCodespaceInput.trim()
+                                val isDirectGithubDevUrl = trimmed.contains(".github.dev", ignoreCase = true)
+                                if (gitHubUsername.isBlank() && !isDirectGithubDevUrl) {
+                                    showGitHubDialog = true
+                                } else {
+                                    viewModel.fetchCodespacesForRepoOrUrl(repoOrCodespaceInput) { directUrl, title ->
+                                        context.startActivity(
+                                            VsCodeWorkspaceActivity.createIntent(
+                                                context = context,
+                                                url = directUrl,
+                                                mode = WorkspaceHubMode.GITHUB_CODESPACES,
+                                                workspaceSlug = active.workspaceSlug,
+                                                title = title,
+                                                desktopUserAgent = viewModel.settings.value.desktopUserAgentEnabled,
+                                            ),
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f).testTag("fetch_codespaces_button"),
@@ -581,7 +593,7 @@ private fun NewLocalhostDialog(
     var port by remember { mutableStateOf("8100") }
     var remoteUrl by remember { mutableStateOf("") }
     var remoteFolder by remember { mutableStateOf("") }
-    var wbKind by remember { mutableStateOf(WorkbenchKind.REMOTE_CODE_SERVER) }
+    var wbKind by remember { mutableStateOf(WorkbenchKind.BUILTIN_INAPP_WORKBENCH) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -591,11 +603,16 @@ private fun NewLocalhostDialog(
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Workspace Name") }, singleLine = true)
                 OutlinedTextField(value = slug, onValueChange = { slug = it }, label = { Text("Workspace Folder Slug") }, singleLine = true)
                 OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Preferred Dev Server Port") }, singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = wbKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH,
+                        onClick = { wbKind = WorkbenchKind.BUILTIN_INAPP_WORKBENCH },
+                        label = { Text("Built-in IDE") },
+                    )
                     FilterChip(
                         selected = wbKind == WorkbenchKind.REMOTE_CODE_SERVER,
                         onClick = { wbKind = WorkbenchKind.REMOTE_CODE_SERVER },
-                        label = { Text("Remote (Primary)") },
+                        label = { Text("Remote") },
                     )
                     FilterChip(
                         selected = wbKind == WorkbenchKind.TERMUX_CODE_SERVER,
@@ -603,22 +620,24 @@ private fun NewLocalhostDialog(
                             wbKind = WorkbenchKind.TERMUX_CODE_SERVER
                             if (remoteUrl.isBlank()) remoteUrl = "http://127.0.0.1:8080"
                         },
-                        label = { Text("Termux Fallback") },
+                        label = { Text("Termux") },
                     )
                 }
-                OutlinedTextField(
-                    value = remoteUrl,
-                    onValueChange = { remoteUrl = it },
-                    label = { Text("code-server / OpenVSCode URL") },
-                    placeholder = { Text("https://code.example.com or http://127.0.0.1:8080") },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = remoteFolder,
-                    onValueChange = { remoteFolder = it },
-                    label = { Text("Remote Folder Path (optional)") },
-                    singleLine = true,
-                )
+                if (wbKind != WorkbenchKind.BUILTIN_INAPP_WORKBENCH) {
+                    OutlinedTextField(
+                        value = remoteUrl,
+                        onValueChange = { remoteUrl = it },
+                        label = { Text("code-server / OpenVSCode URL") },
+                        placeholder = { Text("https://code.example.com or http://127.0.0.1:8080") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = remoteFolder,
+                        onValueChange = { remoteFolder = it },
+                        label = { Text("Remote Folder Path (optional)") },
+                        singleLine = true,
+                    )
+                }
             }
         },
         confirmButton = {
@@ -680,19 +699,21 @@ private fun GitHubConnectDialog(
     var token by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("github_connect_dialog"),
         title = { Text("GitHub & Codespaces") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (username.isNotBlank()) {
                     Text("Connected as @$username. Token is stored via Android EncryptedSharedPreferences.")
                 } else {
-                    Text("Enter a GitHub Personal Access Token (`repo`, `codespace`) to list repositories and manage Codespaces directly via api.github.com.")
+                    Text("Sign in with a GitHub Personal Access Token (`repo`, `codespace`) to list repositories and launch Codespaces directly.")
                 }
                 OutlinedTextField(
                     value = token,
                     onValueChange = { token = it },
                     label = { Text("GitHub PAT (ghp_... / github_pat_...)") },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("github_pat_input"),
                 )
             }
         },

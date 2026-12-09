@@ -156,7 +156,7 @@ class VsUltraViewModel(
     private val _profiles = MutableStateFlow(defaultUserProfiles())
     val profiles: StateFlow<List<ServerProfile>> = _profiles.asStateFlow()
 
-    private val _activeProfileId = MutableStateFlow("srv_remote_primary")
+    private val _activeProfileId = MutableStateFlow("srv_builtin_workbench")
     val activeProfileId: StateFlow<String> = _activeProfileId.asStateFlow()
 
     private val _workspaceFiles = MutableStateFlow<List<WorkspaceFile>>(emptyList())
@@ -280,25 +280,41 @@ class VsUltraViewModel(
 
     private fun defaultUserProfiles(): List<ServerProfile> = listOf(
         ServerProfile(
-            id = "srv_remote_primary",
-            name = "Remote VS Code / code-server (Primary)",
-            url = "",
-            mode = ConnectionMode.DIRECT_CODE_SERVER,
+            id = "srv_builtin_workbench",
+            name = "VS Code Workbench (Built-in IDE)",
+            url = "http://127.0.0.1:8080",
+            mode = ConnectionMode.BUILTIN_WORKBENCH,
             workspaceSlug = "ai-workspace",
             projectId = "proj_user_default",
             workspaceId = "ws_ai-workspace",
             localhostPort = 0, // Dynamically allocated when Project Dev Server starts
-            runtimeKind = LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY,
-            workbenchKind = WorkbenchKind.REMOTE_CODE_SERVER,
+            runtimeKind = LocalhostRuntimeKind.BUILTIN_INAPP_WORKBENCH,
+            workbenchKind = WorkbenchKind.BUILTIN_INAPP_WORKBENCH,
             requiresDevServer = true,
             autoStartLocalhost = true,
             isDefault = true,
             environmentScope = EnvironmentScope.USER_FACING,
-            runtimeState = RuntimeLifecycleState.RUNTIME_MISSING,
+            runtimeState = RuntimeLifecycleState.READY,
+        ),
+        ServerProfile(
+            id = "srv_remote_primary",
+            name = "Remote VS Code / code-server (Optional)",
+            url = "",
+            mode = ConnectionMode.DIRECT_CODE_SERVER,
+            workspaceSlug = "ai-workspace",
+            projectId = "proj_remote_default",
+            workspaceId = "ws_ai-workspace",
+            localhostPort = 0,
+            runtimeKind = LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY,
+            workbenchKind = WorkbenchKind.REMOTE_CODE_SERVER,
+            requiresDevServer = false,
+            autoStartLocalhost = false,
+            environmentScope = EnvironmentScope.USER_FACING,
+            runtimeState = RuntimeLifecycleState.UNREACHABLE,
         ),
         ServerProfile(
             id = "srv_termux_fallback",
-            name = "Termux code-server (Device Fallback)",
+            name = "Termux code-server (Optional)",
             url = "http://127.0.0.1:8080",
             mode = ConnectionMode.DIRECT_CODE_SERVER,
             workspaceSlug = "ai-workspace",
@@ -326,7 +342,7 @@ class VsUltraViewModel(
             requiresDevServer = false,
             autoStartLocalhost = false,
             environmentScope = EnvironmentScope.USER_FACING,
-            runtimeState = RuntimeLifecycleState.UNREACHABLE,
+            runtimeState = RuntimeLifecycleState.STARTING,
         ),
         ServerProfile(
             id = "srv_codespaces",
@@ -431,9 +447,14 @@ class VsUltraViewModel(
                                 localhostPort = doc.localhostPort.toInt(),
                                 runtimeKind = runCatching { LocalhostRuntimeKind.valueOf(doc.runtimeKind) }.getOrDefault(LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY),
                                 workbenchKind = when (runCatching { ConnectionMode.valueOf(doc.mode) }.getOrDefault(ConnectionMode.DIRECT_CODE_SERVER)) {
+                                    ConnectionMode.BUILTIN_WORKBENCH -> WorkbenchKind.BUILTIN_INAPP_WORKBENCH
                                     ConnectionMode.GITHUB_CODESPACES -> WorkbenchKind.GITHUB_CODESPACES
                                     ConnectionMode.VSCODE_DEV -> WorkbenchKind.VSCODE_TUNNEL_WEB
-                                    else -> if (doc.runtimeKind == LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER.name) WorkbenchKind.TERMUX_CODE_SERVER else WorkbenchKind.REMOTE_CODE_SERVER
+                                    else -> when (doc.runtimeKind) {
+                                        LocalhostRuntimeKind.BUILTIN_INAPP_WORKBENCH.name -> WorkbenchKind.BUILTIN_INAPP_WORKBENCH
+                                        LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER.name -> WorkbenchKind.TERMUX_CODE_SERVER
+                                        else -> WorkbenchKind.REMOTE_CODE_SERVER
+                                    }
                                 },
                                 environmentScope = EnvironmentScope.USER_FACING,
                             )).copy(
@@ -523,23 +544,37 @@ class VsUltraViewModel(
             if (autoStartDevServer) {
                 runtime.startLocalWorkspaceServer(devPort, cleanSlug, meta.projectId, EnvironmentScope.USER_FACING, meta.workspaceId)
             }
+            val wbUrl = if (workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH) {
+                runtime.ensureBuiltinWorkbenchServer(meta.workspaceId, cleanSlug, EnvironmentScope.USER_FACING)
+                    .getOrNull()?.buildLaunchUrl(dir.absolutePath) ?: "http://127.0.0.1:8080"
+            } else {
+                remoteWorkbenchUrl.trim()
+            }
             val profile = ServerProfile(
                 id = "srv_${System.currentTimeMillis().toString(36)}",
                 name = name.ifBlank { "Workspace ($cleanSlug)" },
-                url = remoteWorkbenchUrl.trim(),
-                mode = ConnectionMode.DIRECT_CODE_SERVER,
+                url = wbUrl,
+                mode = if (workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH) ConnectionMode.BUILTIN_WORKBENCH else ConnectionMode.DIRECT_CODE_SERVER,
                 workspaceSlug = cleanSlug,
                 projectId = meta.projectId,
                 workspaceId = meta.workspaceId,
                 localhostPort = devPort,
                 apiPort = apiPort,
-                runtimeKind = if (workbenchKind == WorkbenchKind.TERMUX_CODE_SERVER) LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER else LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY,
+                runtimeKind = when (workbenchKind) {
+                    WorkbenchKind.BUILTIN_INAPP_WORKBENCH -> LocalhostRuntimeKind.BUILTIN_INAPP_WORKBENCH
+                    WorkbenchKind.TERMUX_CODE_SERVER -> LocalhostRuntimeKind.EXTERNAL_TERMUX_CODE_SERVER
+                    else -> LocalhostRuntimeKind.REMOTE_SERVER_PRIMARY
+                },
                 workbenchKind = workbenchKind,
                 remoteFolderPath = remoteFolderPath.trim(),
                 requiresDevServer = autoStartDevServer,
                 autoStartLocalhost = autoStartDevServer,
                 environmentScope = EnvironmentScope.USER_FACING,
-                runtimeState = if (remoteWorkbenchUrl.isBlank() && workbenchKind == WorkbenchKind.REMOTE_CODE_SERVER) RuntimeLifecycleState.RUNTIME_MISSING else RuntimeLifecycleState.UNREACHABLE,
+                runtimeState = when {
+                    workbenchKind == WorkbenchKind.BUILTIN_INAPP_WORKBENCH -> RuntimeLifecycleState.READY
+                    wbUrl.isBlank() && workbenchKind == WorkbenchKind.REMOTE_CODE_SERVER -> RuntimeLifecycleState.RUNTIME_MISSING
+                    else -> RuntimeLifecycleState.UNREACHABLE
+                },
             )
             addOrUpdateProfile(profile)
             pushNotification("success", "Workspace Created", "${profile.name} (API :$apiPort, Dev :$devPort)")
@@ -572,6 +607,7 @@ class VsUltraViewModel(
      */
     fun launchProfileTruthfully(
         profile: ServerProfile,
+        onAuthRequired: () -> Unit = {},
         onVerifiedReady: (WorkbenchLaunchVerification) -> Unit,
     ) {
         if (_isVerifyingLaunch.value) return
@@ -587,6 +623,12 @@ class VsUltraViewModel(
                 _pendingLaunchVerification.value = null
                 pushNotification("success", "Workbench Ready", "${verification.profile.name} verified.")
                 onVerifiedReady(verification)
+            } else if (verification.state == RuntimeLifecycleState.AUTHENTICATION_REQUIRED &&
+                verification.profile.workbenchKind == WorkbenchKind.GITHUB_CODESPACES
+            ) {
+                _pendingLaunchVerification.value = verification
+                pushNotification("warning", "GitHub Sign-In Required", verification.summaryMessage.take(140))
+                onAuthRequired()
             } else {
                 _pendingLaunchVerification.value = verification
                 pushNotification(
@@ -1259,20 +1301,44 @@ class VsUltraViewModel(
         onReady: (LocalCodeServerSession) -> Unit = {},
     ) {
         viewModelScope.launch {
-            val slug = activeProfile().workspaceSlug
-            val session = runtime.startLocalCodeServerWorkspace(
+            val profile = activeProfile()
+            val slug = profile.workspaceSlug
+            val initialSession = runtime.startLocalCodeServerWorkspace(
                 scope = EnvironmentScope.USER_FACING,
                 workspaceSlug = slug,
                 preferredPort = preferredPort,
                 wakeLockEnabled = _settings.value.cpuWakeLockEnabled,
                 mode = mode,
             )
+            val session = if (initialSession.httpReady) {
+                initialSession
+            } else {
+                val meta = storage.ensureWorkspaceRegistered(EnvironmentScope.USER_FACING, slug)
+                val wb = runtime.ensureBuiltinWorkbenchServer(
+                    workspaceId = meta.workspaceId,
+                    workspaceSlug = slug,
+                    scope = EnvironmentScope.USER_FACING,
+                    preferredPort = preferredPort,
+                ).getOrNull()
+                if (wb != null) {
+                    initialSession.copy(
+                        port = wb.port,
+                        workbenchUrl = wb.buildLaunchUrl(initialSession.workspaceDir),
+                        httpReady = true,
+                        startupDiagnostics = "Built-in In-App Web Workbench running on 127.0.0.1:${wb.port}",
+                    )
+                } else {
+                    initialSession
+                }
+            }
             _localCodeServerSession.value = session
             pushNotification(
-                if (session.isCodeServerBinaryRunning) "success" else "info",
+                if (session.httpReady) "success" else "info",
                 "${mode.label} :${session.port}",
                 if (session.isCodeServerBinaryRunning) {
                     "code-server listening at ${session.workbenchUrl}"
+                } else if (session.httpReady) {
+                    "Built-in Web Workbench active on http://127.0.0.1:${session.port}"
                 } else {
                     "Port ${session.port} reserved (${session.hostFwdSpec})"
                 },
